@@ -905,31 +905,42 @@ do
     end)
 end
 
--- Stan kontrolek modulow, aby skroty klawiszowe aktualizowaly tez wyglad GUI.
+-- Stan kontrolek modulow; skroty klawiszowe przechodza przez ten sam
+-- setEnabled co klikniecia, wiec animacja i stan GUI dzialaja dla kazdego modulu.
 local moduleToggleControls = {}
 
--- Wygodne klawisze jak w oryginale.
+local function toggleModuleControl(key, fallback)
+    local control = moduleToggleControls[key]
+    if control then
+        control.setEnabled(not control.getEnabled())
+    elseif fallback then
+        fallback()
+    end
+end
+
+-- Wygodne klawisze: synchronizuja funkcje, animacje i wskazniki GUI.
 connect(UserInputService.InputBegan, function(input, processed)
     if processed or not alive then return end
-    if input.KeyCode == Enum.KeyCode.F then Core.Ghost.ToggleFly() end
-    if input.KeyCode == Enum.KeyCode.N then Core.Ghost.ToggleNoClip() end
-    if input.KeyCode == Enum.KeyCode.G then
-        local state = Core.Movement.GetState()
-        if state.speedEnabled then Core.Movement.ResetSpeed()
-        else Core.Movement.SetSpeed(50) end
-    end
-    if input.KeyCode == Enum.KeyCode.P then
-        local control = moduleToggleControls["Player/Auto Farm"]
-        if control then
-            control.setEnabled(not control.getEnabled())
-        else
+    if input.KeyCode == Enum.KeyCode.F then
+        toggleModuleControl("Movement/Fly", function() Core.Ghost.ToggleFly() end)
+    elseif input.KeyCode == Enum.KeyCode.N then
+        toggleModuleControl("Movement/NoClip", function() Core.Ghost.ToggleNoClip() end)
+    elseif input.KeyCode == Enum.KeyCode.G then
+        toggleModuleControl("Movement/WalkSpeed", function()
+            local state = Core.Movement.GetState()
+            if state.speedEnabled then Core.Movement.ResetSpeed()
+            else Core.Movement.SetSpeed(50) end
+        end)
+    elseif input.KeyCode == Enum.KeyCode.P then
+        toggleModuleControl("Player/Auto Farm", function()
             local state = Core.Farm.GetState()
             Core.Farm.SetEnabled(not state.enabled)
-        end
-    end
-    if input.KeyCode == Enum.KeyCode.T then
-        local state = Core.Farm.GetState()
-        Core.Farm.SetTokenEnabled(not state.tokenEnabled)
+        end)
+    elseif input.KeyCode == Enum.KeyCode.T then
+        toggleModuleControl("Player/Auto Token", function()
+            local state = Core.Farm.GetState()
+            Core.Farm.SetTokenEnabled(not state.tokenEnabled)
+        end)
     end
 end)
 
@@ -956,7 +967,7 @@ print("MAKKA HUB CORE loaded")
 
 
 
--- MAKKA HUB v17 • customizable visual theme + animations
+-- MAKKA HUB v24 • all module animations
 local TweenService = game:GetService("TweenService")
 
 -- ============ THEME ============
