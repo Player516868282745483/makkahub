@@ -22,7 +22,7 @@ local Core = {}
 _G.MakkaCore = Core
 
 local alive = true
-local guiDragActive = false -- true, gdy uzytkownik przeciaga kolumne GUI (farma nie wysyla wtedy sztucznych klikniec)
+local guiDragActive = false
 local virtualMouseDown = false
 local connections = {}
 local cleanupTasks = {}
@@ -60,7 +60,7 @@ local function pivotCharacter(cf)
     return ok
 end
 
--- Anti-idle zachowany z oryginalnego skryptu.
+
 connect(player.Idled, function()
     if not alive then return end
     pcall(function()
@@ -69,9 +69,7 @@ connect(player.Idled, function()
     end)
 end)
 
--- =========================================================
--- GHOST: FLY + NOCLIP
--- =========================================================
+
 Core.Ghost = {}
 do
     local flying, noclip = false, false
@@ -168,9 +166,7 @@ do
     end)
 end
 
--- =========================================================
--- MOVEMENT: WALKSPEED + JUMPPOWER
--- =========================================================
+
 Core.Movement = {}
 do
     local speedEnabled = false
@@ -227,9 +223,7 @@ do
     end)
 end
 
--- =========================================================
--- PAKKA'S STONE: ZAPISANE POZYCJE / TELEPORTY
--- =========================================================
+
 Core.Homes = {}
 do
     local SAVE_FILE = "PakkasStone_Data_v2.json"
@@ -333,9 +327,7 @@ do
     function Core.Homes.Save() return save() end
 end
 
--- =========================================================
--- AUTO FARM + AUTO TOKEN
--- =========================================================
+
 Core.Farm = {}
 do
     local farmEnabled = false
@@ -734,7 +726,7 @@ do
     task.spawn(function()
         while alive do
             if farmEnabled and not selling then
-                -- No route until four corners are recorded. Always yield to avoid a busy loop.
+            
                 if #corners >= 4 then
                     setHoldMouse(true, true)
                     local waypoints = buildWaypoints(pattern)
@@ -827,7 +819,7 @@ do
     end)
 end
 
--- Wygodne klawisze jak w oryginale.
+
 connect(UserInputService.InputBegan, function(input, processed)
     if processed or not alive then return end
     if input.KeyCode == Enum.KeyCode.F then Core.Ghost.ToggleFly() end
@@ -868,10 +860,7 @@ end
 
 print("MAKKA HUB CORE loaded — no GUI")
 
--- =========================================================
--- MAKKA HUB GUI / compact floating columns
--- GUI layer only: existing Core implementation above remains intact.
--- =========================================================
+
 do
     local TweenService = game:GetService("TweenService")
     local GuiService = game:GetService("GuiService")
@@ -911,7 +900,7 @@ do
     root.Size = UDim2.fromScale(1, 1)
     root.Parent = gui
 
-    -- Compact HUD notification: purple MH text only, no logo background.
+
     local hudEnabled = true
     local hudShowLogo = true
     local hudShowTitle = true
@@ -1333,7 +1322,7 @@ do
             return (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
         end
 
-        -- Zwraca pozycje (w jednostkach panelu) tak, by naglowek zawsze byl w calosci na ekranie.
+
         local function clampToScreen(x, y)
             local scale = math.max(0.1, panelScale.Scale)
             local vp = viewportSize()
@@ -1348,7 +1337,7 @@ do
             panel.Position = UDim2.fromOffset(x, y)
         end
 
-        -- Kolumna przeciagnieta na dol po rozwinieciu nie moze wychodzic za ekran.
+    
         local function pullUpIfNeeded(targetHeight)
             local scale = math.max(0.1, panelScale.Scale)
             local vp = viewportSize()
@@ -1383,7 +1372,7 @@ do
             end
         end
 
-        -- Klikniecie panelu: aktywna kolumna trafia na wierzch.
+
         panel.InputBegan:Connect(function(input)
             local kind = input.UserInputType
             if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
@@ -1410,7 +1399,7 @@ do
         end
         table.insert(cleanupTasks, stopDragging)
 
-        -- Pozycja wskaznika: mysz = GetMouseLocation (stabilna co klatke), dotyk = ostatnia znana pozycja palca.
+ 
         local function readPointer()
             if not dragInputObject then return nil end
             if dragInputObject.UserInputType == Enum.UserInputType.Touch then
@@ -1419,11 +1408,10 @@ do
             return UserInputService:GetMouseLocation()
         end
 
-        -- Aktualizacja raz na klatke (zamiast reagowania na kazde zdarzenie myszy).
         local function dragStep()
             if not dragging or not dragInputObject then return end
 
-            -- Przycisk puszczony poza oknem gry -> koniec przeciagania.
+
             if dragInputObject.UserInputType == Enum.UserInputType.MouseButton1
                 and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
                 stopDragging()
@@ -1451,7 +1439,6 @@ do
         header.InputBegan:Connect(function(input)
             local kind = input.UserInputType
 
-            -- Prawy przycisk myszy: zwijanie/rozwijanie kolumny (jedyny sposob).
             if kind == Enum.UserInputType.MouseButton2 then
                 if collapseEnabled then
                     setCollapsed(not collapsed)
@@ -1459,7 +1446,7 @@ do
                 return
             end
 
-            -- Lewy przycisk / dotyk: tylko przeciaganie.
+ 
             if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then
                 return
             end
@@ -1467,7 +1454,7 @@ do
             topZ += 1
             panel.ZIndex = topZ
 
-            stopDragging() -- czysty start, zadnych resztek poprzedniego przeciagania
+            stopDragging()
             dragging = true
             dragMoved = false
             dragInputObject = input
@@ -1482,7 +1469,6 @@ do
             dragConn = RunService.RenderStepped:Connect(dragStep)
         end)
 
-        -- Palec: zapamietujemy najnowsza pozycje.
         connect(UserInputService.InputChanged, function(input)
             if dragging and dragInputObject and input == dragInputObject
                 and dragInputObject.UserInputType == Enum.UserInputType.Touch then
@@ -1500,7 +1486,7 @@ do
             end
         end)
 
-        -- Zmiana rozmiaru okna / skali: przesunieta kolumna nie moze zostac poza ekranem.
+      
         if camera then
             connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
                 task.defer(reclamp)
@@ -1530,7 +1516,6 @@ do
         return label
     end
 
-    -- Personalizacja interfejsu i czytelne znaczniki zapisanych narożników.
     local markerColor = Color3.fromRGB(67, 174, 255)
     local markerSize = 1.6
     local markerShape = "Kula"
@@ -1603,7 +1588,6 @@ do
         refreshCornerMarkers()
     end
 
-    -- PVP: wyłącznie wizualny FOV Circle; bez Aim Trainera i automatycznego namierzania.
     local pvpState = {fov = false, radius = 120}
     local fovCircle = Instance.new("Frame")
     fovCircle.Name = "TrainingFOV"
@@ -1655,7 +1639,7 @@ do
     end)
     newLabel(pvpBody, "Visual guide only.", 9, COLORS.muted, 20)
 
-    -- FARM - tylko metody faktycznie dostępne w CORE.
+
     addSection(farmBody, "Farm controls")
     local farmState = Core.Farm.GetState()
     newToggle(farmBody, "Auto Farm", farmState.enabled, function(v) Core.Farm.SetEnabled(v) end)
@@ -1723,7 +1707,6 @@ do
     newButton(homesBody, "Refresh Homes", refreshHomes)
     refreshHomes()
 
-    -- MISC: interfejs, bez fikcyjnych funkcji CORE.
     addSection(miscBody, "Interface")
     local hidden = false
     newButton(miscBody, "Hide / Show GUI  ·  RightShift", function()
@@ -1820,7 +1803,7 @@ do
     end)
     newLabel(miscBody, "Unloads the GUI and disconnects its active connections.", 9, COLORS.muted, 28)
 
-    -- HUD: control the compact on-screen status notification.
+   
     addSection(hudBody, "Display")
     newToggle(hudBody, "Enable HUD notifications", true, function(value)
         hudEnabled = value
@@ -1864,7 +1847,6 @@ do
         notify("HUD settings reset")
     end)
 
-    -- Global visibility hotkey.
     connect(UserInputService.InputBegan, function(input, processed)
         if processed then return end
         if input.KeyCode == Enum.KeyCode.RightShift then
@@ -1873,7 +1855,7 @@ do
         end
     end)
 
-    -- Fit all six compact columns to the current viewport where possible.
+
     local function fitColumns()
         local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
         local total = 6 * 184 + 5 * 8
@@ -1903,7 +1885,7 @@ do
         connect(camera:GetPropertyChangedSignal("ViewportSize"), fitColumns)
     end
 
-    -- Keep GUI cleanup attached to CORE lifecycle.
+ 
     local previousDestroy = Core.Destroy
     function Core.Destroy()
         if markerFolder and markerFolder.Parent then markerFolder:Destroy() end
