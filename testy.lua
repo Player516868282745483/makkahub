@@ -399,9 +399,14 @@ do
         -- Podczas przeciagania kolumny nie wysylamy nic (po puszczeniu petla farmy sama odtworzy stan).
         if guiDragActive then return end
         local camera = workspace.CurrentCamera
-        local center = camera and camera.ViewportSize / 2 or Vector2.new(400, 300)
+        local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
+        -- Klikaj w prawym dolnym rogu, poza obszarem kolumn MAKKA HUB.
+        -- Wczesniej klikniecia szly w sam srodek ekranu, gdzie GUI moglo
+        -- przechwycic wejscie i zatrzymac zbieranie.
+        local clickX = math.max(2, viewport.X - 12)
+        local clickY = math.max(2, viewport.Y - 12)
         pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, state, game, 1)
+            VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, state, game, 1)
         end)
         virtualMouseDown = state
     end
