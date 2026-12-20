@@ -4,10 +4,6 @@
     Funkcje CORE + nowy interfejs kolumnowy.
     Roblox LocalScript / klient.
 
-    ZMIANA: Auto Farm trzyma LMB także gdy okno Roblox nie jest aktywne (jesteś w innej aplikacji).
-    Działa przez Tool:Activate() wołane w pętli (nie wymaga fokusu okna) + zapasowo VirtualInputManager.
-    GUI nie zostało zmienione.
-
     Publiczne API:
       _G.MakkaCore.Ghost.SetFly(true/false)
       _G.MakkaCore.Ghost.SetNoClip(true/false)
@@ -70,6 +66,14 @@ local function connect(signal, callback)
     return c
 end
 
+-- Powiadomienia o zmianie stanu modulow (np. po uzyciu skrotu klawiszowego)
+local moduleStateListeners = {}
+local function notifyModuleState(panelName, moduleName, enabled)
+    for _, fn in ipairs(moduleStateListeners) do
+        pcall(fn, panelName, moduleName, enabled)
+    end
+end
+
 local function characterParts()
     local char = player.Character
     if not char then return end
@@ -127,7 +131,12 @@ do
 
     local function setFly(state)
         if not alive then return end
-        if not state then stopFly(); return end
+        if not state then
+            local was = flying
+            stopFly()
+            if was then notifyModuleState("Movement", "Fly", false) end
+            return
+        end
         if flying then return end
         local _, hum, root = characterParts()
         if not hum or not root then return end
@@ -142,6 +151,7 @@ do
         gyro.P = 9000
         gyro.CFrame = root.CFrame
         gyro.Parent = root
+        notifyModuleState("Movement", "Fly", true)
     end
 
     local function restoreCollision()
@@ -155,8 +165,11 @@ do
     end
 
     local function setNoClip(state)
-        noclip = state == true
+        local newState = state == true
+        local changed = newState ~= noclip
+        noclip = newState
         if not noclip then restoreCollision() end
+        if changed then notifyModuleState("Movement", "NoClip", noclip) end
     end
 
     function Core.Ghost.SetFly(state) setFly(state == true) end
@@ -232,24 +245,32 @@ do
     function Core.Movement.SetSpeed(value)
         local n = tonumber(value)
         if n then customSpeed = math.clamp(n, 1, 500) end
+        local changed = not speedEnabled
         speedEnabled = true
         applyMovement()
+        if changed then notifyModuleState("Movement", "WalkSpeed", true) end
         return customSpeed
     end
     function Core.Movement.ResetSpeed()
+        local changed = speedEnabled
         speedEnabled = false
         applyMovement()
+        if changed then notifyModuleState("Movement", "WalkSpeed", false) end
     end
     function Core.Movement.SetJumpPower(value)
         local n = tonumber(value)
         if n then customJump = math.clamp(n, 1, 500) end
+        local changed = not jumpEnabled
         jumpEnabled = true
         applyMovement()
+        if changed then notifyModuleState("Movement", "Jump Power", true) end
         return customJump
     end
     function Core.Movement.ResetJumpPower()
+        local changed = jumpEnabled
         jumpEnabled = false
         applyMovement()
+        if changed then notifyModuleState("Movement", "Jump Power", false) end
     end
     function Core.Movement.GetState()
         return {speedEnabled = speedEnabled, speed = customSpeed,
@@ -395,6 +416,14 @@ do
 
     local patterns = {"Spirala", "Na krzyz", "Dookola", "Zygzak", "Siatka", "Losowo"}
 
+    local function sendMouse(state)
+        local camera = workspace.CurrentCamera
+        local center = camera and camera.ViewportSize / 2 or Vector2.new(400, 300)
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, state, game, 1)
+        end)
+    end
+
     local function setHoldMouse(state, force)
         if holdingMouse == state and not force then return end
         holdingMouse = state
@@ -403,11 +432,7 @@ do
         if not state and not virtualMouseDown then return end
         -- Podczas przeciagania kolumny nie wysylamy nic (po puszczeniu petla farmy sama odtworzy stan).
         if guiDragActive then return end
-        local camera = workspace.CurrentCamera
-        local center = camera and camera.ViewportSize / 2 or Vector2.new(400, 300)
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, state, game, 1)
-        end)
+        sendMouse(state)
         virtualMouseDown = state
     end
 
@@ -728,7 +753,9 @@ do
     function Core.Farm.ClearCorners() clearCorners() end
     function Core.Farm.GetCorners() return table.clone(corners) end
     function Core.Farm.SetEnabled(state)
-        farmEnabled = state == true
+        local newState = state == true
+        local changed = newState ~= farmEnabled
+        farmEnabled = newState
         if farmEnabled then
             selling = false
             local _,_,root = characterParts()
@@ -738,6 +765,7 @@ do
             setHoldMouse(false, true)
             selling = false
         end
+        if changed then notifyModuleState("Player", "Auto Farm", farmEnabled) end
     end
     function Core.Farm.SetPattern(name)
         if table.find(patterns,name) then pattern = name end
@@ -748,7 +776,12 @@ do
         if n then spacing = math.clamp(n,1,50) end
         return spacing
     end
-    function Core.Farm.SetTokenEnabled(state) tokenEnabled = state == true end
+    function Core.Farm.SetTokenEnabled(state)
+        local newState = state == true
+        local changed = newState ~= tokenEnabled
+        tokenEnabled = newState
+        if changed then notifyModuleState("Player", "Auto Token", tokenEnabled) end
+    end
     function Core.Farm.SetTokenMode(mode)
         if mode == "Teleport" or mode == "Chodzenie" then tokenMode = mode end
         return tokenMode
@@ -763,7 +796,12 @@ do
         if n then tokenWalkSpeed = math.clamp(n,4,100) end
         return tokenWalkSpeed
     end
-    function Core.Farm.SetAutoSell(state) autoSellEnabled = state == true end
+    function Core.Farm.SetAutoSell(state)
+        local newState = state == true
+        local changed = newState ~= autoSellEnabled
+        autoSellEnabled = newState
+        if changed then notifyModuleState("Player", "Auto Sell", autoSellEnabled) end
+    end
     function Core.Farm.GetState()
         return {enabled=farmEnabled, tokenEnabled=tokenEnabled, autoSell=autoSellEnabled,
                 tokenMode=tokenMode, pattern=pattern, spacing=spacing, corners=#corners}
@@ -793,41 +831,47 @@ do
         end
     end)
 
-    -- NOWE: "trzymanie LMB" niezalezne od fokusu okna.
-    -- Gdy farma jest aktywna (holdingMouse), co chwile wywolujemy Tool:Activate() na trzymanym narzedziu
-    -- (jesli brak - equipujemy pierwsze z Backpacka). Tool:Activate() dziala po stronie klienta Roblox
-    -- bez potrzeby, by okno gry bylo aktywne, wiec farmienie trwa gdy jestes w innej aplikacji.
-    task.spawn(function()
-        while alive do
-            if farmEnabled and holdingMouse and not selling and not guiDragActive then
-                local char, hum = characterParts()
-                if char and hum and hum.Health > 0 then
-                    local tool = char:FindFirstChildOfClass("Tool")
-                    if not tool then
-                        local backpack = player:FindFirstChildOfClass("Backpack")
-                        local candidate = backpack and backpack:FindFirstChildOfClass("Tool")
-                        if candidate then
-                            pcall(function() hum:EquipTool(candidate) end)
-                            tool = candidate
-                        end
-                    end
-                    if tool and tool.Parent == char then
-                        pcall(function() tool:Activate() end)
-                    end
-                end
-                task.wait(0.05)
-            else
-                task.wait(0.2)
-            end
-        end
-    end)
-
     task.spawn(function()
         while alive do
             if (not farmEnabled or #corners < 4 or selling) and holdingMouse then
                 setHoldMouse(false, true)
             end
             task.wait(0.25)
+        end
+    end)
+
+    -- Podtrzymanie LMB: gdy okno gry traci fokus, ponownie wysylamy wcisniecie przycisku,
+    -- zeby LMB byl trzymany nawet gdy gracz nie jest w oknie gry.
+    task.spawn(function()
+        while alive do
+            if farmEnabled and #corners >= 4 and not selling and holdingMouse and not guiDragActive then
+                local focused = true
+                pcall(function() focused = UserInputService:GetFocusedTextBox() == nil end)
+                local windowFocused = true
+                pcall(function() windowFocused = UserInputService.WindowFocused ~= false end)
+                if not windowFocused or not virtualMouseDown then
+                    sendMouse(true)
+                    virtualMouseDown = true
+                end
+            end
+            task.wait(0.2)
+        end
+    end)
+
+    connect(UserInputService.WindowFocusReleased, function()
+        if alive and farmEnabled and holdingMouse and not selling then
+            task.defer(function()
+                if alive and farmEnabled and holdingMouse and not guiDragActive then
+                    sendMouse(true)
+                    virtualMouseDown = true
+                end
+            end)
+        end
+    end)
+    connect(UserInputService.WindowFocused, function()
+        if alive and farmEnabled and holdingMouse and not selling and not guiDragActive then
+            sendMouse(true)
+            virtualMouseDown = true
         end
     end)
 
@@ -925,6 +969,7 @@ function Core.Destroy()
         pcall(function() connection:Disconnect() end)
     end
     table.clear(connections)
+    table.clear(moduleStateListeners)
     local _, hum = characterParts()
     if hum then
         hum.PlatformStand = false
@@ -939,6 +984,7 @@ print("MAKKA HUB CORE loaded")
 
 -- MAKKA HUB v14 • new module-column interface
 local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
 
 -- ============ THEME ============
 local Theme = {
@@ -951,6 +997,7 @@ local Theme = {
 	Off = Color3.fromRGB(70, 70, 90),
 	Purple = Color3.fromRGB(168, 85, 247),
 	Magenta = Color3.fromRGB(236, 72, 153),
+	Green = Color3.fromRGB(74, 222, 128),
 	Font = Enum.Font.GothamMedium,
 	FontBold = Enum.Font.GothamBold,
 }
@@ -964,6 +1011,33 @@ local markerShape = "Kula"
 local markerColor = Color3.fromRGB(67, 174, 255)
 local defaultCameraFov = workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70
 
+-- Stan efektow wizualnych
+local fx = {
+    fullbright = false,
+    saturation = 0.3,
+    bloom = false,
+    bloomIntensity = 1,
+    blur = false,
+    blurSize = 12,
+    sunrays = false,
+    crosshair = false,
+    crosshairSize = 10,
+    trail = false,
+    aura = false,
+    espEnabled = false,
+    rainbowUI = false,
+    vignette = false,
+}
+local fxObjects = {}
+local savedLighting = {
+    Brightness = Lighting.Brightness,
+    ClockTime = Lighting.ClockTime,
+    Ambient = Lighting.Ambient,
+    OutdoorAmbient = Lighting.OutdoorAmbient,
+    GlobalShadows = Lighting.GlobalShadows,
+    FogEnd = Lighting.FogEnd,
+}
+
 local Config = {
     { name = "Combat", icon = "⚔", modules = {
         { name = "FOV Circle", settings = {
@@ -971,6 +1045,9 @@ local Config = {
         }},
         { name = "Camera FOV", settings = {
             { type = "slider", name = "Field Of View", min = 50, max = 120, default = defaultCameraFov },
+        }},
+        { name = "Crosshair", settings = {
+            { type = "slider", name = "Crosshair Size", min = 4, max = 40, default = 10 },
         }},
     }},
     { name = "Movement", icon = "➤", modules = {
@@ -1006,6 +1083,22 @@ local Config = {
             { type = "dropdown", name = "Marker Shape", options = { "Punkt", "Kula", "Blok", "Cylinder" } },
             { type = "dropdown", name = "Marker Color", options = { "Blue", "Violet", "Mint", "Rose" } },
         }},
+        { name = "Fullbright", settings = {} },
+        { name = "Color Boost", settings = {
+            { type = "slider", name = "Saturation", min = 0, max = 100, default = 30 },
+        }},
+        { name = "Bloom", settings = {
+            { type = "slider", name = "Bloom Intensity", min = 1, max = 30, default = 10 },
+        }},
+        { name = "Blur", settings = {
+            { type = "slider", name = "Blur Size", min = 1, max = 40, default = 12 },
+        }},
+        { name = "Sun Rays", settings = {} },
+        { name = "Vignette", settings = {} },
+        { name = "Player ESP", settings = {} },
+        { name = "Trail", settings = {} },
+        { name = "Aura", settings = {} },
+        { name = "Rainbow UI", settings = {} },
     }},
     { name = "Misc", icon = "✦", modules = {
         { name = "Home Manager", settings = {
@@ -1019,6 +1112,10 @@ local Config = {
         { name = "Farm Pattern", settings = {
             { type = "dropdown", name = "Pattern", options = { "Spirala", "Na krzyz", "Dookola", "Zygzak", "Siatka", "Losowo" } },
             { type = "slider", name = "Spacing", min = 1, max = 50, default = 4 },
+        }},
+        { name = "Time Of Day", settings = {
+            { type = "slider", name = "Clock Time", min = 0, max = 24, default = 14 },
+            { type = "button", name = "Reset Time" },
         }},
     }},
 }
@@ -1050,614 +1147,200 @@ local function refreshMarkers()
     end
 end
 
-local function onModuleToggled(panelName, moduleName, enabled)
-    if panelName == "Combat" and moduleName == "FOV Circle" then
-        if fovCircle then fovCircle.Visible = enabled end
-    elseif panelName == "Movement" then
-        if moduleName == "Fly" then Core.Ghost.SetFly(enabled)
-        elseif moduleName == "NoClip" then Core.Ghost.SetNoClip(enabled)
-        elseif moduleName == "WalkSpeed" then
-            if enabled then Core.Movement.SetSpeed(50) else Core.Movement.ResetSpeed() end
-        elseif moduleName == "Jump Power" then
-            if enabled then Core.Movement.SetJumpPower(50) else Core.Movement.ResetJumpPower() end
-        end
-    elseif panelName == "Player" then
-        if moduleName == "Auto Farm" then Core.Farm.SetEnabled(enabled)
-        elseif moduleName == "Auto Token" then Core.Farm.SetTokenEnabled(enabled)
-        elseif moduleName == "Auto Sell" then Core.Farm.SetAutoSell(enabled)
-        end
-    elseif panelName == "Visual" and moduleName == "Corner Markers" then
-        if markerFolder then markerFolder.Parent = enabled and workspace or nil end
+-- ============ VISUAL EFFECTS ============
+local function getFxObject(key, class)
+    local obj = fxObjects[key]
+    if obj and obj.Parent then return obj end
+    obj = Instance.new(class)
+    obj.Name = "Makka_" .. key
+    fxObjects[key] = obj
+    return obj
+end
+
+local function setFullbright(on)
+    fx.fullbright = on
+    if on then
+        Lighting.Brightness = 3
+        Lighting.ClockTime = 14
+        Lighting.Ambient = Color3.fromRGB(190, 190, 190)
+        Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190)
+        Lighting.GlobalShadows = false
+        Lighting.FogEnd = 1e6
+    else
+        Lighting.Brightness = savedLighting.Brightness
+        Lighting.ClockTime = savedLighting.ClockTime
+        Lighting.Ambient = savedLighting.Ambient
+        Lighting.OutdoorAmbient = savedLighting.OutdoorAmbient
+        Lighting.GlobalShadows = savedLighting.GlobalShadows
+        Lighting.FogEnd = savedLighting.FogEnd
     end
 end
 
-local function onSettingChanged(panelName, moduleName, settingName, value)
-    if value == true then
-        if settingName == "Add Farm Corner" then
-            Core.Farm.AddCorner(); refreshMarkers(); return
-        elseif settingName == "Clear Farm Corners" then
-            Core.Farm.ClearCorners(); refreshMarkers(); return
-        elseif settingName == "Save Current Home" then
-            Core.Homes.Add("Home " .. tostring(#Core.Homes.List() + 1)); return
-        elseif settingName == "Reset Camera FOV" then
-            local cam = workspace.CurrentCamera
-            if cam then cam.FieldOfView = defaultCameraFov end
-            return
-        elseif settingName == "Reset WalkSpeed" then
-            Core.Movement.ResetSpeed(); return
-        elseif settingName == "Reset Jump Power" then
-            Core.Movement.ResetJumpPower(); return
-        end
-    end
-    if panelName == "Combat" then
-        if moduleName == "FOV Circle" and settingName == "Radius" and fovCircle then
-            fovCircle.Size = UDim2.fromOffset(value * 2, value * 2)
-        elseif moduleName == "Camera FOV" and settingName == "Field Of View" then
-            local cam = workspace.CurrentCamera
-            if cam then cam.FieldOfView = value end
-        end
-    elseif panelName == "Movement" then
-        if moduleName == "Fly" and settingName == "Fly Speed" then Core.Ghost.SetFlySpeed(value)
-        elseif moduleName == "WalkSpeed" and settingName == "Speed" then Core.Movement.SetSpeed(value)
-        elseif moduleName == "Jump Power" and settingName == "Power" then Core.Movement.SetJumpPower(value)
-        end
-    elseif panelName == "Player" and moduleName == "Auto Token" then
-        if settingName == "Token Mode" then Core.Farm.SetTokenMode(value)
-        elseif settingName == "Token Interval" then Core.Farm.SetTokenInterval(value / 100)
-        elseif settingName == "Token Walk Speed" then Core.Farm.SetTokenWalkSpeed(value)
-        end
-    elseif panelName == "Visual" and moduleName == "Corner Markers" then
-        if settingName == "Marker Size" then markerSize = value / 10; refreshMarkers()
-        elseif settingName == "Marker Shape" then markerShape = value; refreshMarkers()
-        elseif settingName == "Marker Color" then
-            local colors = {
-                Blue = Color3.fromRGB(70,190,255), Violet = Color3.fromRGB(160,120,255),
-                Mint = Color3.fromRGB(70,235,175), Rose = Color3.fromRGB(255,120,170)
-            }
-            markerColor = colors[value] or markerColor
-            refreshMarkers()
-        end
-    elseif panelName == "World" and moduleName == "Farm Pattern" then
-        if settingName == "Pattern" then Core.Farm.SetPattern(value)
-        elseif settingName == "Spacing" then Core.Farm.SetSpacing(value)
-        end
+local function setColorBoost(on)
+    local cc = getFxObject("ColorCorrection", "ColorCorrectionEffect")
+    if on then
+        cc.Saturation = fx.saturation
+        cc.Contrast = 0.1
+        cc.Parent = Lighting
+    else
+        cc.Parent = nil
     end
 end
 
--- ============ HELPERS ============
-local function create(class, props, parent)
-	local inst = Instance.new(class)
-	for k, v in pairs(props or {}) do
-		inst[k] = v
-	end
-	inst.Parent = parent
-	return inst
+local function setBloom(on)
+    fx.bloom = on
+    local b = getFxObject("Bloom", "BloomEffect")
+    if on then
+        b.Intensity = fx.bloomIntensity
+        b.Size = 24
+        b.Threshold = 1.5
+        b.Parent = Lighting
+    else
+        b.Parent = nil
+    end
 end
 
-local function corner(parent, r)
-	return create("UICorner", { CornerRadius = UDim.new(0, r or 6) }, parent)
+local function setBlur(on)
+    fx.blur = on
+    local b = getFxObject("Blur", "BlurEffect")
+    if on then
+        b.Size = fx.blurSize
+        b.Parent = Lighting
+    else
+        b.Parent = nil
+    end
 end
 
-local function accentGradient(parent)
-	return create("UIGradient", {
-		Color = ColorSequence.new(Theme.Purple, Theme.Magenta),
-		Rotation = 0,
-	}, parent)
+local function setSunRays(on)
+    fx.sunrays = on
+    local s = getFxObject("SunRays", "SunRaysEffect")
+    if on then
+        s.Intensity = 0.25
+        s.Spread = 1
+        s.Parent = Lighting
+    else
+        s.Parent = nil
+    end
 end
 
-local function label(parent, text, size, color, font, alignX)
-	return create("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = text,
-		TextSize = size or 12,
-		TextColor3 = color or Theme.Text,
-		Font = font or Theme.Font,
-		TextXAlignment = alignX or Enum.TextXAlignment.Left,
-	}, parent)
+local vignetteFrame
+local function setVignette(on)
+    fx.vignette = on
+    if vignetteFrame then vignetteFrame.Visible = on end
 end
 
-local function listLayout(parent, pad)
-	return create("UIListLayout", {
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Padding = UDim.new(0, pad or 0),
-	}, parent)
+local crosshairFrame
+local function updateCrosshair()
+    if not crosshairFrame then return end
+    local s = fx.crosshairSize
+    for _, child in ipairs(crosshairFrame:GetChildren()) do
+        if child.Name == "H" then
+            child.Size = UDim2.fromOffset(s * 2, 2)
+        elseif child.Name == "V" then
+            child.Size = UDim2.fromOffset(2, s * 2)
+        end
+    end
+end
+local function setCrosshair(on)
+    fx.crosshair = on
+    if crosshairFrame then crosshairFrame.Visible = on end
 end
 
-local function tween(obj, props, t)
-	TweenService:Create(obj, TweenInfo.new(t or 0.15, Enum.EasingStyle.Quad), props):Play()
+-- ESP (Highlight)
+local espFolder
+local espHighlights = {}
+local function clearEsp()
+    for p, h in pairs(espHighlights) do
+        pcall(function() h:Destroy() end)
+        espHighlights[p] = nil
+    end
+end
+local function updateEsp()
+    if not fx.espEnabled then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= player then
+            local char = plr.Character
+            local h = espHighlights[plr]
+            if char then
+                if not h or not h.Parent then
+                    h = Instance.new("Highlight")
+                    h.Name = "MakkaESP"
+                    h.FillColor = Theme.Purple
+                    h.OutlineColor = Theme.Magenta
+                    h.FillTransparency = 0.6
+                    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                    espHighlights[plr] = h
+                end
+                h.Adornee = char
+                h.Parent = espFolder
+            elseif h then
+                h:Destroy()
+                espHighlights[plr] = nil
+            end
+        end
+    end
+end
+local function setEsp(on)
+    fx.espEnabled = on
+    if on then updateEsp() else clearEsp() end
 end
 
--- ============ SCREEN GUI ============
-local gui = create("ScreenGui", {
-	Name = "ModuleGui",
-	ResetOnSpawn = false,
-	IgnoreGuiInset = true,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, playerGui)
-
-fovCircle = create("Frame", {
-    Name = "TrainingFOV",
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(240, 240),
-    BackgroundTransparency = 1,
-    Visible = false,
-    ZIndex = 20,
-}, gui)
-corner(fovCircle, 1000)
-create("UIStroke", { Color = Theme.Magenta, Transparency = 0.15, Thickness = 1 }, fovCircle)
-
-markerFolder = Instance.new("Folder")
-markerFolder.Name = "MakkaCornerMarkers"
-markerFolder.Parent = nil
-
--- ============ SETTING BUILDERS ============
-local function buildSlider(parent, panelName, moduleName, s)
-	local frame = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 30),
-		BackgroundTransparency = 1,
-	}, parent)
-
-	local name = label(frame, s.name, 11, Theme.SubText)
-	name.Position = UDim2.new(0, 8, 0, 2)
-	name.Size = UDim2.new(0.6, 0, 0, 14)
-
-	local value = label(frame, tostring(s.default), 11, Theme.Text, Theme.Font, Enum.TextXAlignment.Right)
-	value.Position = UDim2.new(0.5, 0, 0, 2)
-	value.Size = UDim2.new(0.5, -8, 0, 14)
-
-	local track = create("Frame", {
-		Position = UDim2.new(0, 8, 0, 20),
-		Size = UDim2.new(1, -16, 0, 4),
-		BackgroundColor3 = Theme.Off,
-		BorderSizePixel = 0,
-	}, frame)
-	corner(track, 2)
-
-	local fill = create("Frame", {
-		Size = UDim2.new((s.default - s.min) / (s.max - s.min), 0, 1, 0),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-	}, track)
-	corner(fill, 2)
-	accentGradient(fill)
-
-	local knob = create("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(1, 0, 0.5, 0),
-		Size = UDim2.new(0, 9, 0, 9),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-	}, fill)
-	corner(knob, 5)
-
-	local dragging = false
-	local function update(x)
-		local rel = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
-		local val = math.floor(s.min + (s.max - s.min) * rel + 0.5)
-		fill.Size = UDim2.new((val - s.min) / (s.max - s.min), 0, 1, 0)
-		value.Text = tostring(val)
-		onSettingChanged(panelName, moduleName, s.name, val)
-	end
-
-	local hit = create("TextButton", {
-		Size = UDim2.new(1, 0, 0, 16),
-		Position = UDim2.new(0, 0, 0, -6),
-		BackgroundTransparency = 1,
-		Text = "",
-	}, track)
-
-	hit.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			update(input.Position.X)
-		end
-	end)
-	connect(UserInputService.InputChanged, function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			update(input.Position.X)
-		end
-	end)
-	connect(UserInputService.InputEnded, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end)
+-- Trail
+local trailObjects = {}
+local function clearTrail()
+    for _, o in ipairs(trailObjects) do pcall(function() o:Destroy() end) end
+    table.clear(trailObjects)
+end
+local function applyTrail()
+    clearTrail()
+    if not fx.trail then return end
+    local char, _, root = characterParts()
+    if not root then return end
+    local a0 = Instance.new("Attachment")
+    a0.Position = Vector3.new(0, 0.8, 0)
+    a0.Parent = root
+    local a1 = Instance.new("Attachment")
+    a1.Position = Vector3.new(0, -0.8, 0)
+    a1.Parent = root
+    local t = Instance.new("Trail")
+    t.Attachment0 = a0
+    t.Attachment1 = a1
+    t.Lifetime = 0.6
+    t.LightEmission = 1
+    t.Color = ColorSequence.new(Theme.Purple, Theme.Magenta)
+    t.Transparency = NumberSequence.new(0.1, 1)
+    t.Parent = root
+    table.insert(trailObjects, a0)
+    table.insert(trailObjects, a1)
+    table.insert(trailObjects, t)
+end
+local function setTrail(on)
+    fx.trail = on
+    applyTrail()
 end
 
-local function buildCheckbox(parent, panelName, moduleName, s)
-	local frame = create("TextButton", {
-		Size = UDim2.new(1, 0, 0, 22),
-		BackgroundTransparency = 1,
-		Text = "",
-		AutoButtonColor = false,
-	}, parent)
-
-	local name = label(frame, s.name, 11, Theme.SubText)
-	name.Position = UDim2.new(0, 8, 0, 0)
-	name.Size = UDim2.new(1, -40, 1, 0)
-
-	local box = create("Frame", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -8, 0.5, 0),
-		Size = UDim2.new(0, 14, 0, 14),
-		BackgroundColor3 = Theme.Off,
-		BorderSizePixel = 0,
-	}, frame)
-	corner(box, 4)
-	local grad = accentGradient(box)
-	grad.Enabled = false
-
-	local check = label(box, "✓", 11, Color3.new(1, 1, 1), Theme.FontBold, Enum.TextXAlignment.Center)
-	check.Size = UDim2.new(1, 0, 1, 0)
-	check.Visible = false
-
-	local state = false
-	frame.MouseButton1Click:Connect(function()
-		state = not state
-		check.Visible = state
-		grad.Enabled = state
-		box.BackgroundColor3 = state and Color3.new(1, 1, 1) or Theme.Off
-		onSettingChanged(panelName, moduleName, s.name, state)
-	end)
+-- Aura (czasteczki)
+local auraObjects = {}
+local function clearAura()
+    for _, o in ipairs(auraObjects) do pcall(function() o:Destroy() end) end
+    table.clear(auraObjects)
 end
-
-local function buildDropdown(parent, panelName, moduleName, s)
-	local container = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-	}, parent)
-	listLayout(container, 2)
-
-	local current = s.options[1]
-	local header = create("TextButton", {
-		Size = UDim2.new(1, -16, 0, 22),
-		BackgroundColor3 = Theme.Row,
-		Text = "",
-		AutoButtonColor = false,
-		LayoutOrder = 0,
-	}, container)
-	corner(header, 4)
-	create("UIPadding", { PaddingLeft = UDim.new(0, 0) }, container)
-
-	local name = label(header, s.name, 11, Theme.SubText)
-	name.Position = UDim2.new(0, 8, 0, 0)
-	name.Size = UDim2.new(0.5, 0, 1, 0)
-
-	local val = label(header, current .. " ▾", 11, Theme.Text, Theme.Font, Enum.TextXAlignment.Right)
-	val.Position = UDim2.new(0.4, 0, 0, 0)
-	val.Size = UDim2.new(0.6, -8, 1, 0)
-
-	local optionsFrame = create("Frame", {
-		Size = UDim2.new(1, -16, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		Visible = false,
-		LayoutOrder = 1,
-	}, container)
-	listLayout(optionsFrame, 2)
-
-	for _, opt in ipairs(s.options) do
-		local b = create("TextButton", {
-			Size = UDim2.new(1, 0, 0, 20),
-			BackgroundColor3 = Theme.Setting,
-			Text = opt,
-			TextSize = 11,
-			Font = Theme.Font,
-			TextColor3 = Theme.SubText,
-			AutoButtonColor = false,
-		}, optionsFrame)
-		corner(b, 4)
-		b.MouseButton1Click:Connect(function()
-			current = opt
-			val.Text = opt .. " ▾"
-			optionsFrame.Visible = false
-			onSettingChanged(panelName, moduleName, s.name, opt)
-		end)
-		b.MouseEnter:Connect(function() b.TextColor3 = Theme.Magenta end)
-		b.MouseLeave:Connect(function() b.TextColor3 = Theme.SubText end)
-	end
-
-	header.MouseButton1Click:Connect(function()
-		optionsFrame.Visible = not optionsFrame.Visible
-	end)
-
-	-- wyrównanie marginesu
-	header.Position = UDim2.new(0, 8, 0, 0)
-	optionsFrame.Position = UDim2.new(0, 8, 0, 0)
-end
-
--- ============ MODULE ============
-local function buildModule(parent, panelName, mod, order)
-	local container = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = order,
-	}, parent)
-	listLayout(container, 0)
-
-	local row = create("TextButton", {
-		Size = UDim2.new(1, 0, 0, 26),
-		BackgroundColor3 = Theme.Row,
-		BackgroundTransparency = 0.4,
-		Text = "",
-		AutoButtonColor = false,
-		LayoutOrder = 0,
-	}, container)
-
-	local dot = create("Frame", {
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.new(0, 8, 0.5, 0),
-		Size = UDim2.new(0, 6, 0, 6),
-		BackgroundColor3 = Theme.Off,
-		BorderSizePixel = 0,
-	}, row)
-	corner(dot, 3)
-	local dotGrad = accentGradient(dot)
-	dotGrad.Enabled = false
-
-	local name = label(row, mod.name, 12, Theme.SubText)
-	name.Position = UDim2.new(0, 22, 0, 0)
-	name.Size = UDim2.new(1, -50, 1, 0)
-
-	local hasSettings = #mod.settings > 0
-	local arrow
-	if hasSettings then
-		arrow = create("TextButton", {
-			AnchorPoint = Vector2.new(1, 0.5),
-			Position = UDim2.new(1, -4, 0.5, 0),
-			Size = UDim2.new(0, 20, 0, 20),
-			BackgroundTransparency = 1,
-			Text = "+",
-			TextSize = 14,
-			Font = Theme.FontBold,
-			TextColor3 = Theme.SubText,
-		}, row)
-	end
-
-	local settingsFrame = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Setting,
-		BackgroundTransparency = 0.3,
-		BorderSizePixel = 0,
-		Visible = false,
-		LayoutOrder = 1,
-	}, container)
-	listLayout(settingsFrame, 2)
-	create("UIPadding", {
-		PaddingTop = UDim.new(0, 4),
-		PaddingBottom = UDim.new(0, 4),
-	}, settingsFrame)
-
-	for _, s in ipairs(mod.settings) do
-		if s.type == "slider" then
-			buildSlider(settingsFrame, panelName, mod.name, s)
-		elseif s.type == "checkbox" then
-			buildCheckbox(settingsFrame, panelName, mod.name, s)
-		elseif s.type == "dropdown" then
-			buildDropdown(settingsFrame, panelName, mod.name, s)
-		elseif s.type == "button" then
-			local action = create("TextButton", {
-				Size = UDim2.new(1, -16, 0, 22),
-				Position = UDim2.new(0, 8, 0, 0),
-				BackgroundColor3 = Theme.Row,
-				Text = s.name,
-				TextSize = 10,
-				Font = Theme.Font,
-				TextColor3 = Theme.Text,
-				AutoButtonColor = true,
-			}, settingsFrame)
-			corner(action, 4)
-			action.MouseButton1Click:Connect(function()
-				onSettingChanged(panelName, mod.name, s.name, true)
-			end)
-		end
-	end
-
-	local enabled = false
-	local function setEnabled(v)
-		enabled = v
-		dotGrad.Enabled = v
-		dot.BackgroundColor3 = v and Color3.new(1, 1, 1) or Theme.Off
-		name.TextColor3 = v and Theme.Text or Theme.SubText
-		tween(row, { BackgroundTransparency = v and 0.15 or 0.4 })
-		onModuleToggled(panelName, mod.name, v)
-	end
-
-	local function toggleExpand()
-		if not hasSettings then return end
-		settingsFrame.Visible = not settingsFrame.Visible
-		arrow.Text = settingsFrame.Visible and "–" or "+"
-	end
-
-	row.MouseButton1Click:Connect(function() setEnabled(not enabled) end)
-	row.MouseButton2Click:Connect(toggleExpand)
-	if arrow then arrow.MouseButton1Click:Connect(toggleExpand) end
-
-	row.MouseEnter:Connect(function()
-		if not enabled then tween(row, { BackgroundTransparency = 0.25 }) end
-	end)
-	row.MouseLeave:Connect(function()
-		if not enabled then tween(row, { BackgroundTransparency = 0.4 }) end
-	end)
-end
-
--- ============ PANEL ============
-local topZ = 1
-local function buildPanel(data, index)
-	local panel = create("Frame", {
-		Name = data.name,
-		Position = UDim2.new(0, 60 + (index - 1) * 168, 0, 80),
-		Size = UDim2.new(0, 156, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = Theme.Panel,
-		BackgroundTransparency = 0.18,
-		BorderSizePixel = 0,
-		ClipsDescendants = true,
-	}, gui)
-	corner(panel, 8)
-	create("UIStroke", {
-		Color = Theme.Purple,
-		Transparency = 0.7,
-		Thickness = 1,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, panel)
-	listLayout(panel, 0)
-
-	local header = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 32),
-		BackgroundColor3 = Theme.Header,
-		BackgroundTransparency = 0.1,
-		BorderSizePixel = 0,
-		LayoutOrder = 0,
-	}, panel)
-
-	local icon = label(header, data.icon, 14, Color3.new(1, 1, 1), Theme.FontBold, Enum.TextXAlignment.Center)
-	icon.Position = UDim2.new(0, 6, 0, 0)
-	icon.Size = UDim2.new(0, 20, 1, 0)
-	accentGradient(icon)
-
-	local title = label(header, data.name, 13, Theme.Text, Theme.FontBold)
-	title.Position = UDim2.new(0, 30, 0, 0)
-	title.Size = UDim2.new(1, -60, 1, 0)
-
-	local collapseBtn = create("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -6, 0.5, 0),
-		Size = UDim2.new(0, 22, 0, 22),
-		BackgroundTransparency = 1,
-		Text = "▾",
-		TextSize = 14,
-		Font = Theme.FontBold,
-		TextColor3 = Theme.SubText,
-	}, header)
-
-	local line = create("Frame", {
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 0, 1, 0),
-		Size = UDim2.new(1, 0, 0, 2),
-		BackgroundColor3 = Color3.new(1, 1, 1),
-		BorderSizePixel = 0,
-	}, header)
-	accentGradient(line)
-
-	local body = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		LayoutOrder = 1,
-	}, panel)
-	listLayout(body, 1)
-	create("UIPadding", {
-		PaddingTop = UDim.new(0, 3),
-		PaddingBottom = UDim.new(0, 4),
-		PaddingLeft = UDim.new(0, 4),
-		PaddingRight = UDim.new(0, 4),
-	}, body)
-
-	for i, mod in ipairs(data.modules) do
-		buildModule(body, data.name, mod, i)
-	end
-
-	-- collapse / expand
-	local collapsed = false
-	collapseBtn.MouseButton1Click:Connect(function()
-		collapsed = not collapsed
-		body.Visible = not collapsed
-		collapseBtn.Text = collapsed and "▸" or "▾"
-	end)
-
-	-- drag
-	local dragging, dragStart, startPos = false, nil, nil
-	header.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = panel.Position
-			topZ += 1
-			panel.ZIndex = topZ
-		end
-	end)
-	connect(UserInputService.InputChanged, function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local delta = input.Position - dragStart
-			panel.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y
-			)
-		end
-	end)
-	connect(UserInputService.InputEnded, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end)
-
-	return panel
-end
-
-local panels = {}
-for i, data in ipairs(Config) do
-	panels[data.name] = buildPanel(data, i)
-end
-
--- ============ SEARCH BAR ============
-local search = create("Frame", {
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -40),
-	Size = UDim2.new(0, 160, 0, 26),
-	BackgroundColor3 = Theme.Panel,
-	BackgroundTransparency = 0.2,
-	BorderSizePixel = 0,
-}, gui)
-corner(search, 13)
-create("UIStroke", { Color = Theme.Purple, Transparency = 0.7 }, search)
-
-local box = create("TextBox", {
-	Size = UDim2.new(1, -16, 1, 0),
-	Position = UDim2.new(0, 10, 0, 0),
-	BackgroundTransparency = 1,
-	PlaceholderText = "Search",
-	PlaceholderColor3 = Theme.SubText,
-	Text = "",
-	TextSize = 11,
-	Font = Theme.Font,
-	TextColor3 = Theme.Text,
-	TextXAlignment = Enum.TextXAlignment.Left,
-	ClearTextOnFocus = false,
-}, search)
-
-box:GetPropertyChangedSignal("Text"):Connect(function()
-	local q = box.Text:lower()
-	for _, panel in pairs(panels) do
-		for _, container in ipairs(panel:GetDescendants()) do
-			if container:IsA("Frame") and container.Parent and container.Parent.LayoutOrder == 1
-				and container.Parent.Parent == panel and container.LayoutOrder > 0 then
-				local row = container:FindFirstChildWhichIsA("TextButton")
-				local nameLabel = row and row:FindFirstChildWhichIsA("TextLabel")
-				if nameLabel then
-					container.Visible = (q == "") or nameLabel.Text:lower():find(q, 1, true) ~= nil
-				end
-			end
-		end
-	end
-end)
-
--- ============ TOGGLE GUI (RightShift) ============
-local previousDestroy = Core.Destroy
-function Core.Destroy()
-    if gui and gui.Parent then gui:Destroy() end
-    if markerFolder and markerFolder.Parent then markerFolder:Destroy() end
-    if previousDestroy then previousDestroy() end
-end
-
-connect(UserInputService.InputBegan, function(input, processed)
-	if processed then return end
-	if input.KeyCode == Enum.KeyCode.RightShift then
-		gui.Enabled = not gui.Enabled
-	end
-end)
-```
+local function applyAura()
+    clearAura()
+    if not fx.aura then return end
+    local _, _, root = characterParts()
+    if not root then return end
+    local pe = Instance.new("ParticleEmitter")
+    pe.Rate = 25
+    pe.Lifetime = NumberRange.new(0.8, 1.4)
+    pe.Speed = NumberRange.new(1, 3)
+    pe.SpreadAngle = Vector2.new(180, 180)
+    pe.LightEmission = 1
+    pe.Size = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0.5),
+        NumberSequenceKeypoint.new(1, 0),
+    })
+    pe.Color = ColorSequence.new(Theme.Purple, Theme.Magenta)
+    pe.Transparency = NumberSequence.new(0.2, 1)
+    pe.Parent = root
+    table.insert(au
