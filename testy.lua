@@ -383,6 +383,11 @@ do
     local corners = {}
     local spawnedTokens = {}
     local holdingMouse = false
+    local outsideZoneSince = nil
+    -- Best-effort handling of Roblox losing/gaining window focus.
+    -- A LocalScript cannot force Roblox to keep simulating while minimized,
+    -- but it can safely pause input and resume the route when focus returns.
+    local windowFocused = true
     local lastFarmCFrame
     local cachedHiveCF, cachedHiveName
     local eventsFolder = ReplicatedStorage:FindFirstChild("Events")
@@ -406,6 +411,20 @@ do
         virtualMouseDown = state
     end
 
+    local function hasWindowFocus()
+        -- Farming continues even when Roblox is not the active window.
+        return true
+    end
+
+    UserInputService.WindowFocusReleased:Connect(function()
+        windowFocused = false
+        setHoldMouse(false, true)
+    end)
+    UserInputService.WindowFocused:Connect(function()
+        windowFocused = true
+        -- Main loop restarts movement and mouse hold after focus returns.
+    end)
+
     local function addCorner()
         local _, _, root = characterParts()
         if not root then return false end
@@ -418,6 +437,7 @@ do
         table.clear(corners)
         selling = false
         lastFarmCFrame = nil
+        outsideZoneSince = nil
     end
 
     local function insideZone(pos)
@@ -530,11 +550,11 @@ do
 
     local function walkTo(pos, timeout)
         local _, hum, root = characterParts()
-        if not hum or not root or not farmEnabled or selling then return false end
+        if not hum or not root or not farmEnabled or selling or not hasWindowFocus() then return false end
         local destination = Vector3.new(pos.X, root.Position.Y, pos.Z)
         hum:MoveTo(destination)
         local deadline = os.clock() + (timeout or 2.2)
-        while alive and farmEnabled and not selling and os.clock() < deadline do
+        while alive and farmEnabled and not selling and hasWindowFocus() and os.clock() < deadline do
             local _, _, currentRoot = characterParts()
             if not currentRoot then return false end
             local dist = (Vector2.new(currentRoot.Position.X,currentRoot.Position.Z)
@@ -724,6 +744,7 @@ do
     function Core.Farm.GetCorners() return table.clone(corners) end
     function Core.Farm.SetEnabled(state)
         farmEnabled = state == true
+        outsideZoneSince = nil
         if farmEnabled then
             selling = false
             local _,_,root = characterParts()
@@ -766,13 +787,13 @@ do
 
     task.spawn(function()
         while alive do
-            if farmEnabled and not selling then
+            if farmEnabled and not selling and hasWindowFocus() then
                 -- No route until four corners are recorded. Always yield to avoid a busy loop.
                 if #corners >= 4 then
                     setHoldMouse(true, true)
                     local waypoints = buildWaypoints(pattern)
                     for _, point in ipairs(waypoints) do
-                        if not alive or not farmEnabled or selling then break end
+                        if not alive or not farmEnabled or selling or not hasWindowFocus() then break end
                         walkTo(point, 2.2)
                         task.wait(0.12)
                     end
@@ -806,6 +827,30 @@ do
             else
                 task.wait(0.35)
             end
+        end
+    end)
+
+    -- Auto-recovery: if Auto Farm stays outside the saved field for 5 seconds,
+    -- return the character to the field center. Selling is deliberately ignored.
+    task.spawn(function()
+        while alive do
+            if farmEnabled and #corners >= 4 and not selling and hasWindowFocus() then
+                local _, _, root = characterParts()
+                if root and not insideZone(root.Position) then
+                    outsideZoneSince = outsideZoneSince or os.clock()
+                    if os.clock() - outsideZoneSince >= 5 then
+                        local center = zoneBounds()
+                        pivotCharacter(CFrame.new(center + Vector3.new(0, 2.5, 0)))
+                        outsideZoneSince = nil
+                    end
+                else
+                    outsideZoneSince = nil
+                end
+            else
+                -- In particular, do not count time spent travelling to/from the hive.
+                outsideZoneSince = nil
+            end
+            task.wait(0.2)
         end
     end)
 
@@ -860,6 +905,9 @@ do
     end)
 end
 
+-- Stan kontrolek modulow, aby skroty klawiszowe aktualizowaly tez wyglad GUI.
+local moduleToggleControls = {}
+
 -- Wygodne klawisze jak w oryginale.
 connect(UserInputService.InputBegan, function(input, processed)
     if processed or not alive then return end
@@ -871,8 +919,13 @@ connect(UserInputService.InputBegan, function(input, processed)
         else Core.Movement.SetSpeed(50) end
     end
     if input.KeyCode == Enum.KeyCode.P then
-        local state = Core.Farm.GetState()
-        Core.Farm.SetEnabled(not state.enabled)
+        local control = moduleToggleControls["Player/Auto Farm"]
+        if control then
+            control.setEnabled(not control.getEnabled())
+        else
+            local state = Core.Farm.GetState()
+            Core.Farm.SetEnabled(not state.enabled)
+        end
     end
     if input.KeyCode == Enum.KeyCode.T then
         local state = Core.Farm.GetState()
@@ -903,7 +956,7 @@ print("MAKKA HUB CORE loaded")
 
 
 
--- MAKKA HUB v14 • new module-column interface
+-- MAKKA HUB v17 • customizable visual theme + animations
 local TweenService = game:GetService("TweenService")
 
 -- ============ THEME ============
@@ -928,6 +981,9 @@ local markerFolder
 local markerSize = 1.6
 local markerShape = "Kula"
 local markerColor = Color3.fromRGB(67, 174, 255)
+local uiPrimaryHue, uiSecondaryHue = 270, 325
+local uiSaturation, uiBrightness = 78, 100
+local uiAnimation, uiAnimationSpeed = "Rainbow", 10
 local defaultCameraFov = workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70
 
 local Config = {
@@ -972,6 +1028,14 @@ local Config = {
             { type = "dropdown", name = "Marker Shape", options = { "Punkt", "Kula", "Blok", "Cylinder" } },
             { type = "dropdown", name = "Marker Color", options = { "Blue", "Violet", "Mint", "Rose" } },
         }},
+        { name = "UI Theme", settings = {
+            { type = "slider", name = "Primary Hue", min = 0, max = 360, default = 270 },
+            { type = "slider", name = "Secondary Hue", min = 0, max = 360, default = 325 },
+            { type = "slider", name = "Saturation", min = 0, max = 100, default = 78 },
+            { type = "slider", name = "Brightness", min = 30, max = 100, default = 100 },
+            { type = "dropdown", name = "Animation", options = { "Rainbow", "Shift", "Pulse", "Static", "Off" } },
+            { type = "slider", name = "Animation Speed", min = 1, max = 30, default = 10 },
+        }},
     }},
     { name = "Misc", icon = "✦", modules = {
         { name = "Home Manager", settings = {
@@ -979,6 +1043,9 @@ local Config = {
         }},
         { name = "Camera", settings = {
             { type = "button", name = "Reset Camera FOV" },
+        }},
+        { name = "System", settings = {
+            { type = "button", name = "Unload" },
         }},
     }},
     { name = "World", icon = "◍", modules = {
@@ -1053,6 +1120,8 @@ local function onSettingChanged(panelName, moduleName, settingName, value)
             Core.Movement.ResetSpeed(); return
         elseif settingName == "Reset Jump Power" then
             Core.Movement.ResetJumpPower(); return
+        elseif settingName == "Unload" then
+            Core.Destroy(); return
         end
     end
     if panelName == "Combat" then
@@ -1083,6 +1152,14 @@ local function onSettingChanged(panelName, moduleName, settingName, value)
             markerColor = colors[value] or markerColor
             refreshMarkers()
         end
+    elseif panelName == "Visual" and moduleName == "UI Theme" then
+        if settingName == "Primary Hue" then uiPrimaryHue = value
+        elseif settingName == "Secondary Hue" then uiSecondaryHue = value
+        elseif settingName == "Saturation" then uiSaturation = value
+        elseif settingName == "Brightness" then uiBrightness = value
+        elseif settingName == "Animation" then uiAnimation = value
+        elseif settingName == "Animation Speed" then uiAnimationSpeed = value
+        end
     elseif panelName == "World" and moduleName == "Farm Pattern" then
         if settingName == "Pattern" then Core.Farm.SetPattern(value)
         elseif settingName == "Spacing" then Core.Farm.SetSpacing(value)
@@ -1104,12 +1181,54 @@ local function corner(parent, r)
 	return create("UICorner", { CornerRadius = UDim.new(0, r or 6) }, parent)
 end
 
+local animatedGradients = {}
+
 local function accentGradient(parent)
-	return create("UIGradient", {
+	local gradient = create("UIGradient", {
 		Color = ColorSequence.new(Theme.Purple, Theme.Magenta),
 		Rotation = 0,
 	}, parent)
+	table.insert(animatedGradients, gradient)
+	return gradient
 end
+
+-- Animacje i kolory akcentu konfigurowane w Visual > UI Theme.
+connect(RunService.Heartbeat, function()
+	if not alive then return end
+	local t = os.clock()
+	local speed = uiAnimationSpeed / 10
+	local hue1 = uiPrimaryHue / 360
+	local hue2 = uiSecondaryHue / 360
+	local saturation = uiSaturation / 100
+	local brightness = uiBrightness / 100
+	local c1 = Color3.fromHSV(hue1, saturation, brightness)
+	local c2 = Color3.fromHSV(hue2, saturation, brightness)
+	local rotation = 0
+	if uiAnimation == "Rainbow" then
+		local shift = (t * 0.08 * speed) % 1
+		c1 = Color3.fromHSV((hue1 + shift) % 1, saturation, brightness)
+		c2 = Color3.fromHSV((hue2 + shift) % 1, saturation, brightness)
+		rotation = (t * 24 * speed) % 360
+	elseif uiAnimation == "Shift" then
+		rotation = (t * 35 * speed) % 360
+	elseif uiAnimation == "Pulse" then
+		local pulse = 0.62 + 0.38 * ((math.sin(t * speed * 2) + 1) / 2)
+		c1 = Color3.fromHSV(hue1, saturation, brightness * pulse)
+		c2 = Color3.fromHSV(hue2, saturation, brightness * pulse)
+	elseif uiAnimation == "Off" then
+		c2 = c1
+	end
+	local sequence = ColorSequence.new(c1, c2)
+	for i = #animatedGradients, 1, -1 do
+		local gradient = animatedGradients[i]
+		if gradient and gradient.Parent then
+			gradient.Color = sequence
+			gradient.Rotation = rotation
+		else
+			table.remove(animatedGradients, i)
+		end
+	end
+end)
 
 local function label(parent, text, size, color, font, alignX)
 	return create("TextLabel", {
@@ -1140,6 +1259,65 @@ local gui = create("ScreenGui", {
 	IgnoreGuiInset = true,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 }, playerGui)
+
+-- Powiadomienia z animowanym wysuwaniem i znikaniem.
+local toastHolder = create("Frame", {
+	Name = "MakkaNotifications",
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -18, 0, 18),
+	Size = UDim2.new(0, 230, 0, 220),
+	BackgroundTransparency = 1,
+	ZIndex = 100,
+}, gui)
+local toastLayout = create("UIListLayout", {
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	Padding = UDim.new(0, 7),
+	HorizontalAlignment = Enum.HorizontalAlignment.Right,
+}, toastHolder)
+local toastOrder = 0
+local function showToast(moduleName, enabled)
+	if not gui or not gui.Parent then return end
+	toastOrder += 1
+	local toast = create("Frame", {
+		Size = UDim2.new(0, 0, 0, 42),
+		BackgroundColor3 = Theme.Panel,
+		BackgroundTransparency = 0.12,
+		BorderSizePixel = 0,
+		ClipsDescendants = true,
+		LayoutOrder = toastOrder,
+		ZIndex = 101,
+	}, toastHolder)
+	corner(toast, 8)
+	local stroke = create("UIStroke", {
+		Color = enabled and Theme.Purple or Theme.Off,
+		Transparency = 0.2,
+		Thickness = 1,
+	}, toast)
+	local bar = create("Frame", {
+		Size = UDim2.new(0, 3, 1, -12),
+		Position = UDim2.new(0, 7, 0, 6),
+		BackgroundColor3 = enabled and Theme.Magenta or Theme.Off,
+		BorderSizePixel = 0,
+		ZIndex = 102,
+	}, toast)
+	corner(bar, 3)
+	local title = label(toast, moduleName, 11, Theme.Text, Theme.FontBold)
+	title.Position = UDim2.new(0, 18, 0, 5)
+	title.Size = UDim2.new(1, -26, 0, 17)
+	title.ZIndex = 102
+	local status = label(toast, enabled and "MODULE ENABLED" or "MODULE DISABLED", 9, enabled and Theme.Magenta or Theme.SubText)
+	status.Position = UDim2.new(0, 18, 0, 22)
+	status.Size = UDim2.new(1, -26, 0, 14)
+	status.ZIndex = 102
+	tween(toast, {Size = UDim2.new(0, 220, 0, 42)}, 0.24)
+	task.delay(1.65, function()
+		if not toast or not toast.Parent then return end
+		tween(toast, {Size = UDim2.new(0, 0, 0, 42), BackgroundTransparency = 1}, 0.2)
+		task.delay(0.23, function()
+			if toast and toast.Parent then toast:Destroy() end
+		end)
+	end)
+end
 
 fovCircle = create("Frame", {
     Name = "TrainingFOV",
@@ -1425,18 +1603,53 @@ local function buildModule(parent, panelName, mod, order)
 
 	local enabled = false
 	local function setEnabled(v)
+        if enabled == v then return end
 		enabled = v
 		dotGrad.Enabled = v
 		dot.BackgroundColor3 = v and Color3.new(1, 1, 1) or Theme.Off
 		name.TextColor3 = v and Theme.Text or Theme.SubText
-		tween(row, { BackgroundTransparency = v and 0.15 or 0.4 })
+		tween(row, { BackgroundTransparency = v and 0.12 or 0.4 }, 0.2)
+		tween(dot, { Size = v and UDim2.new(0, 9, 0, 9) or UDim2.new(0, 6, 0, 6) }, 0.18)
+		showToast(mod.name, v)
 		onModuleToggled(panelName, mod.name, v)
 	end
 
+    moduleToggleControls[panelName .. "/" .. mod.name] = {
+        setEnabled = setEnabled,
+        getEnabled = function() return enabled end,
+    }
+
+	local expandTweenId = 0
 	local function toggleExpand()
 		if not hasSettings then return end
-		settingsFrame.Visible = not settingsFrame.Visible
-		arrow.Text = settingsFrame.Visible and "–" or "+"
+		local opening = not settingsFrame.Visible
+		expandTweenId += 1
+		local thisTween = expandTweenId
+		arrow.Text = opening and "–" or "+"
+		if opening then
+			settingsFrame.Visible = true
+			settingsFrame.BackgroundTransparency = 1
+			tween(settingsFrame, {BackgroundTransparency = 0.3}, 0.2)
+			for _, child in ipairs(settingsFrame:GetDescendants()) do
+				if child:IsA("TextLabel") or child:IsA("TextButton") or child:IsA("TextBox") then
+					local target = child.TextTransparency
+					child.TextTransparency = 1
+					tween(child, {TextTransparency = target}, 0.2)
+				elseif child:IsA("Frame") and child.BackgroundTransparency < 1 then
+					local target = child.BackgroundTransparency
+					child.BackgroundTransparency = 1
+					tween(child, {BackgroundTransparency = target}, 0.2)
+				end
+			end
+		else
+			tween(settingsFrame, {BackgroundTransparency = 1}, 0.16)
+			task.delay(0.17, function()
+				if expandTweenId == thisTween and settingsFrame.Parent then
+					settingsFrame.Visible = false
+					settingsFrame.BackgroundTransparency = 0.3
+				end
+			end)
+		end
 	end
 
 	row.MouseButton1Click:Connect(function() setEnabled(not enabled) end)
@@ -1528,12 +1741,24 @@ local function buildPanel(data, index)
 		buildModule(body, data.name, mod, i)
 	end
 
-	-- collapse / expand
+	-- collapse / expand with a short fade
 	local collapsed = false
+	local collapseId = 0
 	collapseBtn.MouseButton1Click:Connect(function()
 		collapsed = not collapsed
-		body.Visible = not collapsed
+		collapseId += 1
+		local thisId = collapseId
 		collapseBtn.Text = collapsed and "▸" or "▾"
+		if collapsed then
+			tween(body, {BackgroundTransparency = 1}, 0.14)
+			task.delay(0.15, function()
+				if collapsed and collapseId == thisId and body.Parent then body.Visible = false end
+			end)
+		else
+			body.Visible = true
+			body.BackgroundTransparency = 1
+			tween(body, {BackgroundTransparency = 1}, 0.14)
+		end
 	end)
 
 	-- drag
@@ -1562,6 +1787,10 @@ local function buildPanel(data, index)
 		end
 	end)
 
+	local finalPosition = panel.Position
+	panel.Position = finalPosition + UDim2.new(0, 0, 0, 10)
+	panel.BackgroundTransparency = 1
+	tween(panel, {Position = finalPosition, BackgroundTransparency = 0.18}, 0.32)
 	return panel
 end
 
@@ -1624,5 +1853,12 @@ connect(UserInputService.InputBegan, function(input, processed)
 	if processed then return end
 	if input.KeyCode == Enum.KeyCode.RightShift then
 		gui.Enabled = not gui.Enabled
+		if gui.Enabled then
+			for _, panel in pairs(panels) do
+				local target = panel.Position
+				panel.Position = target + UDim2.new(0, 0, 0, 5)
+				tween(panel, {Position = target}, 0.18)
+			end
+		end
 	end
 end)
