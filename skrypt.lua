@@ -1,5 +1,5 @@
 --[[
-    MAKKA HUB v9
+    MAKKA HUB v14 (poprawione przeciaganie kolumn)
     Wyciagniete funkcje z "makka hub-fix(1).lua" bez GUI.
     Roblox LocalScript / klient.
 
@@ -40,6 +40,8 @@ local Core = {}
 _G.MakkaCore = Core
 
 local alive = true
+local guiDragActive = false -- true, gdy uzytkownik przeciaga kolumne GUI (farma nie wysyla wtedy sztucznych klikniec)
+local virtualMouseDown = false
 local connections = {}
 local cleanupTasks = {}
 local function connect(signal, callback)
@@ -376,11 +378,17 @@ do
     local function setHoldMouse(state, force)
         if holdingMouse == state and not force then return end
         holdingMouse = state
+        -- Sztuczne puszczenie przycisku tylko jesli wczesniej cos wcisnelismy;
+        -- inaczej co 0.25 s wysylalo to zdarzenie myszy na srodek ekranu i psulo przeciaganie GUI.
+        if not state and not virtualMouseDown then return end
+        -- Podczas przeciagania kolumny nie wysylamy nic (po puszczeniu petla farmy sama odtworzy stan).
+        if guiDragActive then return end
         local camera = workspace.CurrentCamera
         local center = camera and camera.ViewportSize / 2 or Vector2.new(400, 300)
         pcall(function()
             VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, state, game, 1)
         end)
+        virtualMouseDown = state
     end
 
     local function addCorner()
@@ -1327,17 +1335,73 @@ do
 
         local collapsed = false
         local expandedHeight = 420
+        local COLLAPSED_HEIGHT = 49
+        local DRAG_THRESHOLD = 2
         local dragging = false
         local dragMoved = false
         local dragStartPointer = nil
-        local dragStartPanel = nil
+        local dragStartPos = nil
         local dragInputObject = nil
 
         panel.Active = true
         header.Active = true
         panel:SetAttribute("MakkaCollapsed", false)
 
-        -- Kliknięcie aktywnej kolumny przenosi ją na wierzch.
+        local function viewportSize()
+            return (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
+        end
+
+        -- Zwraca pozycje (w jednostkach panelu) tak, by naglowek zawsze byl w calosci na ekranie.
+        local function clampToScreen(x, y)
+            local scale = math.max(0.1, panelScale.Scale)
+            local vp = viewportSize()
+            local maxX = math.max(0, (vp.X - panel.AbsoluteSize.X) / scale)
+            local maxY = math.max(0, (vp.Y - COLLAPSED_HEIGHT * scale) / scale)
+            return math.clamp(x, 0, maxX), math.clamp(y, 0, maxY)
+        end
+
+        local function reclamp()
+            if not panel.Parent then return end
+            local x, y = clampToScreen(panel.Position.X.Offset, panel.Position.Y.Offset)
+            panel.Position = UDim2.fromOffset(x, y)
+        end
+
+        -- Kolumna przeciagnieta na dol po rozwinieciu nie moze wychodzic za ekran.
+        local function pullUpIfNeeded(targetHeight)
+            local scale = math.max(0.1, panelScale.Scale)
+            local vp = viewportSize()
+            local maxY = math.max(0, (vp.Y - targetHeight * scale) / scale)
+            local y = math.min(panel.Position.Y.Offset, maxY)
+            if y ~= panel.Position.Y.Offset then
+                panel.Position = UDim2.fromOffset(panel.Position.X.Offset, y)
+            end
+        end
+
+        local function setCollapsed(value)
+            if collapsed == value then return end
+            collapsed = value
+            panel:SetAttribute("MakkaCollapsed", collapsed)
+            collapseMark.Text = collapsed and "+" or "−"
+            body.Visible = not collapsed
+
+            local targetHeight = collapsed and COLLAPSED_HEIGHT or expandedHeight
+            if not collapsed then
+                pullUpIfNeeded(targetHeight)
+            end
+            local targetSize = UDim2.fromOffset(panel.Size.X.Offset, targetHeight)
+            if uiAnimations then
+                local tween = TweenService:Create(panel, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    Size = targetSize
+                })
+                tween.Completed:Connect(reclamp)
+                tween:Play()
+            else
+                panel.Size = targetSize
+                reclamp()
+            end
+        end
+
+        -- Klikniecie panelu: aktywna kolumna trafia na wierzch.
         panel.InputBegan:Connect(function(input)
             local kind = input.UserInputType
             if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then
@@ -1346,128 +1410,129 @@ do
             end
         end)
 
-        local function finishDrag()
-            if not dragging then return end
+        local dragConn = nil
+        local pointerNow = nil
+
+        local function stopDragging()
             dragging = false
             dragMoved = false
             dragInputObject = nil
             dragStartPointer = nil
-            dragStartPanel = nil
+            dragStartPos = nil
+            pointerNow = nil
+            guiDragActive = false
+            if dragConn then
+                dragConn:Disconnect()
+                dragConn = nil
+            end
+        end
+        table.insert(cleanupTasks, stopDragging)
+
+        -- Pozycja wskaznika: mysz = GetMouseLocation (stabilna co klatke), dotyk = ostatnia znana pozycja palca.
+        local function readPointer()
+            if not dragInputObject then return nil end
+            if dragInputObject.UserInputType == Enum.UserInputType.Touch then
+                return pointerNow
+            end
+            return UserInputService:GetMouseLocation()
+        end
+
+        -- Aktualizacja raz na klatke (zamiast reagowania na kazde zdarzenie myszy).
+        local function dragStep()
+            if not dragging or not dragInputObject then return end
+
+            -- Przycisk puszczony poza oknem gry -> koniec przeciagania.
+            if dragInputObject.UserInputType == Enum.UserInputType.MouseButton1
+                and not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
+                stopDragging()
+                return
+            end
+
+            local pointer = readPointer()
+            if not pointer then return end
+            local delta = pointer - dragStartPointer
+            if not dragMoved then
+                if delta.Magnitude < DRAG_THRESHOLD then return end
+                dragMoved = true
+            end
+            if columnsLocked then return end
+
+            local scale = math.max(0.1, panelScale.Scale)
+            local x, y = clampToScreen(
+                dragStartPos.X + (delta.X / scale),
+                dragStartPos.Y + (delta.Y / scale)
+            )
+            panel.Position = UDim2.fromOffset(x, y)
+            panel:SetAttribute("UserMoved", true)
         end
 
         header.InputBegan:Connect(function(input)
             local kind = input.UserInputType
 
-            -- Prawy przycisk zwija/rozwija kolumnę.
+            -- Prawy przycisk myszy: zwijanie/rozwijanie kolumny (jedyny sposob).
             if kind == Enum.UserInputType.MouseButton2 then
                 if collapseEnabled then
-                    collapsed = not collapsed
-                    panel:SetAttribute("MakkaCollapsed", collapsed)
-                    collapseMark.Text = collapsed and "+" or "−"
-                    body.Visible = not collapsed
-                    local targetHeight = collapsed and 49 or expandedHeight
-                    local targetSize = UDim2.fromOffset(panel.Size.X.Offset, targetHeight)
-                    if uiAnimations then
-                        TweenService:Create(panel, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
-                            Size = targetSize
-                        }):Play()
-                    else
-                        panel.Size = targetSize
-                    end
+                    setCollapsed(not collapsed)
                 end
                 return
             end
 
+            -- Lewy przycisk / dotyk: tylko przeciaganie.
             if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then
                 return
             end
-            if columnsLocked then return end
 
+            topZ += 1
+            panel.ZIndex = topZ
+
+            stopDragging() -- czysty start, zadnych resztek poprzedniego przeciagania
             dragging = true
             dragMoved = false
             dragInputObject = input
-            dragStartPointer = Vector2.new(input.Position.X, input.Position.Y)
-            dragStartPanel = panel.AbsolutePosition
-        end)
-
-        -- Mysz: pozycja jest odczytywana co klatkę. Nie polegamy na
-        -- InputChanged, który w niektórych sytuacjach potrafi zgubić ruch.
-        connect(RunService.RenderStepped, function()
-            if not dragging then return end
-
-            local pointer
-            if dragInputObject and dragInputObject.UserInputType == Enum.UserInputType.MouseButton1 then
-                if not UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-                    finishDrag()
-                    return
-                end
-                pointer = UserInputService:GetMouseLocation()
-            elseif dragInputObject and dragInputObject.UserInputType == Enum.UserInputType.Touch then
-                -- Pozycję dotyku aktualizuje niżej obsługa InputChanged.
-                return
+            if kind == Enum.UserInputType.Touch then
+                pointerNow = Vector2.new(input.Position.X, input.Position.Y)
+                dragStartPointer = pointerNow
             else
-                return
+                dragStartPointer = UserInputService:GetMouseLocation()
             end
-
-            local delta = pointer - dragStartPointer
-            if delta.Magnitude > 1 then dragMoved = true end
-            if not dragMoved then return end
-
-            local camera = workspace.CurrentCamera
-            local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-            local panelWidth = panel.AbsoluteSize.X
-            local panelHeight = panel.AbsoluteSize.Y
-            local screenX = math.clamp(dragStartPanel.X + delta.X, 0, math.max(0, viewport.X - panelWidth))
-            local screenY = math.clamp(dragStartPanel.Y + delta.Y, 0, math.max(0, viewport.Y - math.min(panelHeight, 54)))
-            local parent = panel.Parent
-            local parentOrigin = parent and parent.AbsolutePosition or Vector2.zero
-            local anchor = panel.AnchorPoint
-            panel.Position = UDim2.fromOffset(
-                screenX - parentOrigin.X + panelWidth * anchor.X,
-                screenY - parentOrigin.Y + panelHeight * anchor.Y
-            )
-            panel:SetAttribute("UserMoved", true)
+            dragStartPos = Vector2.new(panel.Position.X.Offset, panel.Position.Y.Offset)
+            guiDragActive = true
+            dragConn = RunService.RenderStepped:Connect(dragStep)
         end)
 
-        -- Dotyk zachowuje własny InputObject; mysz jest obsługiwana wyżej.
+        -- Palec: zapamietujemy najnowsza pozycje.
         connect(UserInputService.InputChanged, function(input)
-            if not dragging or not dragInputObject then return end
-            if dragInputObject.UserInputType ~= Enum.UserInputType.Touch then return end
-            if input.UserInputType ~= Enum.UserInputType.Touch then return end
-
-            local pointer = Vector2.new(input.Position.X, input.Position.Y)
-            local delta = pointer - dragStartPointer
-            if delta.Magnitude > 1 then dragMoved = true end
-            if not dragMoved then return end
-
-            local camera = workspace.CurrentCamera
-            local viewport = camera and camera.ViewportSize or Vector2.new(1280, 720)
-            local panelWidth = panel.AbsoluteSize.X
-            local panelHeight = panel.AbsoluteSize.Y
-            local screenX = math.clamp(dragStartPanel.X + delta.X, 0, math.max(0, viewport.X - panelWidth))
-            local screenY = math.clamp(dragStartPanel.Y + delta.Y, 0, math.max(0, viewport.Y - math.min(panelHeight, 54)))
-            local parent = panel.Parent
-            local parentOrigin = parent and parent.AbsolutePosition or Vector2.zero
-            local anchor = panel.AnchorPoint
-            panel.Position = UDim2.fromOffset(
-                screenX - parentOrigin.X + panelWidth * anchor.X,
-                screenY - parentOrigin.Y + panelHeight * anchor.Y
-            )
-            panel:SetAttribute("UserMoved", true)
+            if dragging and dragInputObject and input == dragInputObject
+                and dragInputObject.UserInputType == Enum.UserInputType.Touch then
+                pointerNow = Vector2.new(input.Position.X, input.Position.Y)
+            end
         end)
 
         connect(UserInputService.InputEnded, function(input)
             if not dragging or not dragInputObject then return end
-            if dragInputObject.UserInputType == Enum.UserInputType.Touch and input == dragInputObject then
-                finishDrag()
+            local sameTouch = input == dragInputObject
+            local sameMouse = dragInputObject.UserInputType == Enum.UserInputType.MouseButton1
+                and input.UserInputType == Enum.UserInputType.MouseButton1
+            if sameTouch or sameMouse then
+                stopDragging()
             end
+        end)
+
+        -- Zmiana rozmiaru okna / skali: przesunieta kolumna nie moze zostac poza ekranem.
+        if camera then
+            connect(camera:GetPropertyChangedSignal("ViewportSize"), function()
+                task.defer(reclamp)
+            end)
+        end
+        panelScale:GetPropertyChangedSignal("Scale"):Connect(function()
+            task.defer(reclamp)
         end)
 
         layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
             if collapsed then return end
             local viewport = (workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize) or Vector2.new(1280, 720)
             local desired = math.max(300, layout.AbsoluteContentSize.Y + 78)
-            expandedHeight = math.min(desired, math.max(260, viewport.Y - 112))
+            expandedHeight = math.min(desired, math.max(260, viewport.Y / math.max(0.1, panelScale.Scale) - 112))
             if collapsed then
                 panel.Size = UDim2.fromOffset(width, 49)
             else
@@ -1676,194 +1741,7 @@ do
     newButton(homesBody, "Refresh Homes", refreshHomes)
     refreshHomes()
 
-    -- MISC: interfejs + Jelly Dupe flow.
-    addSection(miscBody, "Jelly Dupe")
-    local jellyCodeInput = newEntry(miscBody, "Access code", "", nil)
-    local jellyBusy = false
-
-    local function jellyStatus(message)
-        notify("Jelly Dupe: " .. tostring(message))
-    end
-
-    local function findJellyMachine()
-        local shops = workspace:FindFirstChild("Shops")
-        local dispenser = shops and shops:FindFirstChild("JellyDispenser")
-        local items = dispenser and dispenser:FindFirstChild("Items")
-        return items and items:FindFirstChild("RoyalJelly x10")
-    end
-
-    local function getMachinePart(machine)
-        if not machine then return nil end
-        if machine:IsA("BasePart") then return machine end
-        if machine:IsA("Model") and machine.PrimaryPart then return machine.PrimaryPart end
-        return machine:FindFirstChildWhichIsA("BasePart", true)
-    end
-
-    local function runJellyDupe()
-        if jellyBusy then return end
-        jellyBusy = true
-
-        local function finish(message)
-            jellyBusy = false
-            jellyStatus(message)
-        end
-
-        local machine = findJellyMachine()
-        if not machine then
-            finish('Nie znaleziono obiektu RoyalJelly x10 w Workspace > Shops > JellyDispenser > Items')
-            return
-        end
-
-        local prompt = machine:FindFirstChildWhichIsA('ProximityPrompt', true)
-        local targetPart = getMachinePart(machine)
-        if not targetPart then
-            finish('RoyalJelly x10 nie zawiera żadnego BasePart')
-            return
-        end
-
-        local character = player.Character or player.CharacterAdded:Wait()
-        local rootPart = character:FindFirstChild('HumanoidRootPart')
-        local humanoid = character:FindFirstChildOfClass('Humanoid')
-        if not rootPart then
-            finish('Nie znaleziono HumanoidRootPart')
-            return
-        end
-
-        -- Ustaw postać bezpośrednio przed promptem, jeśli prompt istnieje.
-        local destination = targetPart.CFrame + Vector3.new(0, 2.5, 0)
-        if prompt and prompt.Parent then
-            local promptPart = prompt.Parent
-            if promptPart:IsA('Attachment') then
-                promptPart = promptPart.Parent
-            end
-            if promptPart and promptPart:IsA('BasePart') then
-                destination = promptPart.CFrame * CFrame.new(0, 0, -(math.min(prompt.MaxActivationDistance, 7) * 0.55))
-            end
-        end
-
-        if humanoid then
-            humanoid.Sit = false
-            humanoid.PlatformStand = false
-            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end
-
-        -- PivotTo na całej postaci; po chwili sprawdź, czy pozycja faktycznie się zmieniła.
-        local moved = pcall(function()
-            character:PivotTo(destination)
-        end)
-        task.wait(0.25)
-        rootPart = character:FindFirstChild('HumanoidRootPart')
-        local closeEnough = rootPart and (rootPart.Position - destination.Position).Magnitude < 12
-        if not moved or not closeEnough then
-            if rootPart then
-                pcall(function()
-                    rootPart.CFrame = destination
-                    rootPart.AssemblyLinearVelocity = Vector3.zero
-                    rootPart.AssemblyAngularVelocity = Vector3.zero
-                end)
-            end
-            task.wait(0.35)
-            rootPart = character:FindFirstChild('HumanoidRootPart')
-            closeEnough = rootPart and (rootPart.Position - destination.Position).Magnitude < 12
-        end
-        if not closeEnough then
-            finish('Teleport zablokowany lub cofnięty przez serwer. Wymaga teleportu po stronie serwera.')
-            return
-        end
-
-        if not prompt or not prompt.Parent then
-            finish('Teleport wykonany, ale w RoyalJelly x10 nie ma ProximityPrompt. Podeślij strukturę obiektu.')
-            return
-        end
-        if not prompt.Enabled then
-            finish('Teleport wykonany, ale ProximityPrompt jest wyłączony.')
-            return
-        end
-
-        -- Interakcja ProximityPrompt po stronie klienta; zakup i tak musi zatwierdzić serwer.
-        local promptOK, promptError = pcall(function()
-            prompt:InputHoldBegin()
-            task.wait(math.max(prompt.HoldDuration, 0) + 0.2)
-            prompt:InputHoldEnd()
-        end)
-        if not promptOK then
-            finish('Teleport wykonany, ale E nie zadziałało: ' .. tostring(promptError))
-            return
-        end
-        finish('Teleport wykonany i interakcja promptu wysłana. Jeśli nie kupiło, potrzebny jest kod serwerowego zakupu.')
-    end
-
-    local function showJellyConfirmation()
-        local popup = Instance.new("Frame")
-        popup.Name = "JellyDupeConfirm"
-        popup.AnchorPoint = Vector2.new(0.5, 0.5)
-        popup.Position = UDim2.fromScale(0.5, 0.5)
-        popup.Size = UDim2.fromOffset(300, 132)
-        popup.BackgroundColor3 = COLORS.panel2
-        popup.BorderSizePixel = 0
-        popup.ZIndex = 120
-        popup.Parent = gui
-        corner(popup, 10)
-        stroke(popup, COLORS.accent, 0.12)
-
-        local message = Instance.new("TextLabel")
-        message.BackgroundTransparency = 1
-        message.Position = UDim2.fromOffset(12, 10)
-        message.Size = UDim2.new(1, -24, 0, 56)
-        message.Font = Enum.Font.GothamSemibold
-        message.TextSize = 12
-        message.TextWrapped = true
-        message.TextColor3 = COLORS.text
-        message.Text = "Uruchomić Jelly Dupe? Postać zostanie przeniesiona do maszyny Royal Jelly x10."
-        message.ZIndex = 121
-        message.Parent = popup
-
-        local yes = Instance.new("TextButton")
-        yes.Size = UDim2.new(0.5, -18, 0, 32)
-        yes.Position = UDim2.fromOffset(12, 86)
-        yes.BackgroundColor3 = Color3.fromRGB(54, 145, 105)
-        yes.Text = "TAK"
-        yes.TextColor3 = Color3.new(1, 1, 1)
-        yes.Font = Enum.Font.GothamBold
-        yes.TextSize = 11
-        yes.ZIndex = 121
-        yes.Parent = popup
-        corner(yes, 6)
-
-        local no = Instance.new("TextButton")
-        no.Size = UDim2.new(0.5, -18, 0, 32)
-        no.Position = UDim2.new(0.5, 6, 0, 86)
-        no.BackgroundColor3 = Color3.fromRGB(145, 62, 78)
-        no.Text = "NIE"
-        no.TextColor3 = Color3.new(1, 1, 1)
-        no.Font = Enum.Font.GothamBold
-        no.TextSize = 11
-        no.ZIndex = 121
-        no.Parent = popup
-        corner(no, 6)
-
-        yes.Activated:Connect(function()
-            popup:Destroy()
-            runJellyDupe()
-        end)
-        no.Activated:Connect(function()
-            popup:Destroy()
-            jellyStatus("Anulowano")
-        end)
-    end
-
-    newButton(miscBody, "Confirm Jelly Dupe code", function()
-        local entered = string.lower((jellyCodeInput.Text or ""):match("^%s*(.-)%s*$") or "")
-        if entered ~= "jelly dupe" then
-            player:Kick("kod to jelly dupe")
-            return
-        end
-        showJellyConfirmation()
-    end)
-    newLabel(miscBody, "Correct code: jelly dupe. Wrong code disconnects you.", 9, COLORS.muted, 28)
-    newLabel(miscBody, "After confirmation: teleport + machine prompt interaction.", 9, COLORS.muted, 28)
-
-    -- Interface settings.
+    -- MISC: interfejs, bez fikcyjnych funkcji CORE.
     addSection(miscBody, "Interface")
     local hidden = false
     newButton(miscBody, "Hide / Show GUI  ·  RightShift", function()
@@ -1886,7 +1764,7 @@ do
     end)
     newLabel(miscBody, "RightShift toggles the interface.", 9, COLORS.muted, 20)
     newLabel(miscBody, "Drag a column by its header.", 9, COLORS.muted, 20)
-    newLabel(miscBody, "Click a header to collapse it.", 9, COLORS.muted, 20)
+    newLabel(miscBody, "Right-click a header to collapse it.", 9, COLORS.muted, 20)
     addSection(miscBody, "Appearance")
     newCycle(miscBody, "Color theme", {"Violet", "Blue", "Mint", "Rose"}, "Violet", function(value)
         applyTheme(value)
@@ -1906,7 +1784,7 @@ do
         columnsLocked = value
         notify(value and "Column positions locked" or "Column positions unlocked")
     end)
-    newToggle(miscBody, "Collapse columns on header click", true, function(value)
+    newToggle(miscBody, "Collapse columns on right-click", true, function(value)
         collapseEnabled = value
     end)
     local uiScaleSlider = newSlider(miscBody, "UI scale", 75, 100, 100, function(value)
