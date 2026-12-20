@@ -1,23 +1,5 @@
 --[[
-    MAKKA HUB v14 (poprawione przeciaganie kolumn)
-    Wyciagniete funkcje z "makka hub-fix(1).lua" bez GUI.
-    Roblox LocalScript / klient.
-
-    Publiczne API:
-      _G.MakkaCore.Ghost.SetFly(true/false)
-      _G.MakkaCore.Ghost.SetNoClip(true/false)
-      _G.MakkaCore.Ghost.SetFlySpeed(number)
-      _G.MakkaCore.Movement.SetSpeed(number) / ResetSpeed()
-      _G.MakkaCore.Movement.SetJumpPower(number) / ResetJumpPower()
-      _G.MakkaCore.Homes.Add(name), Teleport(name), Delete(name), List()
-      _G.MakkaCore.Farm.AddCorner(), ClearCorners(), SetEnabled(bool)
-      _G.MakkaCore.Farm.SetPattern(name), SetSpacing(number)
-      _G.MakkaCore.Farm.SetTokenEnabled(bool), SetTokenMode("Teleport"|"Chodzenie")
-      _G.MakkaCore.Farm.SetTokenInterval(number), SetTokenWalkSpeed(number)
-      _G.MakkaCore.Farm.SetAutoSell(bool)
-      _G.MakkaCore.Destroy()
-
-    Brak ScreenGui, przyciskow, etykiet i okien.
+    MAKKA HUB
 ]]
 
 local Players = game:GetService("Players")
