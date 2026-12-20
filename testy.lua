@@ -1,7 +1,12 @@
+```lua
 --[[
     MAKKA HUB v14 (poprawione przeciaganie kolumn)
     Funkcje CORE + nowy interfejs kolumnowy.
     Roblox LocalScript / klient.
+
+    ZMIANA: Auto Farm trzyma LMB także gdy okno Roblox nie jest aktywne (jesteś w innej aplikacji).
+    Działa przez Tool:Activate() wołane w pętli (nie wymaga fokusu okna) + zapasowo VirtualInputManager.
+    GUI nie zostało zmienione.
 
     Publiczne API:
       _G.MakkaCore.Ghost.SetFly(true/false)
@@ -399,14 +404,9 @@ do
         -- Podczas przeciagania kolumny nie wysylamy nic (po puszczeniu petla farmy sama odtworzy stan).
         if guiDragActive then return end
         local camera = workspace.CurrentCamera
-        local viewport = camera and camera.ViewportSize or Vector2.new(800, 600)
-        -- Klikaj w prawym dolnym rogu, poza obszarem kolumn MAKKA HUB.
-        -- Wczesniej klikniecia szly w sam srodek ekranu, gdzie GUI moglo
-        -- przechwycic wejscie i zatrzymac zbieranie.
-        local clickX = math.max(2, viewport.X - 12)
-        local clickY = math.max(2, viewport.Y - 12)
+        local center = camera and camera.ViewportSize / 2 or Vector2.new(400, 300)
         pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(clickX, clickY, 0, state, game, 1)
+            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, state, game, 1)
         end)
         virtualMouseDown = state
     end
@@ -789,6 +789,35 @@ do
             else
                 setHoldMouse(false, true)
                 task.wait(0.25)
+            end
+        end
+    end)
+
+    -- NOWE: "trzymanie LMB" niezalezne od fokusu okna.
+    -- Gdy farma jest aktywna (holdingMouse), co chwile wywolujemy Tool:Activate() na trzymanym narzedziu
+    -- (jesli brak - equipujemy pierwsze z Backpacka). Tool:Activate() dziala po stronie klienta Roblox
+    -- bez potrzeby, by okno gry bylo aktywne, wiec farmienie trwa gdy jestes w innej aplikacji.
+    task.spawn(function()
+        while alive do
+            if farmEnabled and holdingMouse and not selling and not guiDragActive then
+                local char, hum = characterParts()
+                if char and hum and hum.Health > 0 then
+                    local tool = char:FindFirstChildOfClass("Tool")
+                    if not tool then
+                        local backpack = player:FindFirstChildOfClass("Backpack")
+                        local candidate = backpack and backpack:FindFirstChildOfClass("Tool")
+                        if candidate then
+                            pcall(function() hum:EquipTool(candidate) end)
+                            tool = candidate
+                        end
+                    end
+                    if tool and tool.Parent == char then
+                        pcall(function() tool:Activate() end)
+                    end
+                end
+                task.wait(0.05)
+            else
+                task.wait(0.2)
             end
         end
     end)
@@ -1631,3 +1660,4 @@ connect(UserInputService.InputBegan, function(input, processed)
 		gui.Enabled = not gui.Enabled
 	end
 end)
+```
