@@ -960,29 +960,36 @@ local function toggleModuleControl(key, fallback)
     end
 end
 
--- Wygodne klawisze: synchronizuja funkcje, animacje i wskazniki GUI.
+-- Konfigurowalne skroty klawiszowe. Zmiana skrotu nie zmienia logiki modulow.
+local keybinds = {
+    ["Fly"] = Enum.KeyCode.F,
+    ["NoClip"] = Enum.KeyCode.N,
+    ["WalkSpeed"] = Enum.KeyCode.G,
+    ["Auto Farm"] = Enum.KeyCode.P,
+    ["Auto Token"] = Enum.KeyCode.T,
+}
+local keybindTargets = {
+    Fly = function() toggleModuleControl("Movement/Fly", function() Core.Ghost.ToggleFly() end) end,
+    NoClip = function() toggleModuleControl("Movement/NoClip", function() Core.Ghost.ToggleNoClip() end) end,
+    WalkSpeed = function() toggleModuleControl("Movement/WalkSpeed", function()
+        local state = Core.Movement.GetState()
+        if state.speedEnabled then Core.Movement.ResetSpeed() else Core.Movement.SetSpeed(50) end
+    end) end,
+    ["Auto Farm"] = function() toggleModuleControl("Player/Auto Farm", function()
+        local state = Core.Farm.GetState(); Core.Farm.SetEnabled(not state.enabled)
+    end) end,
+    ["Auto Token"] = function() toggleModuleControl("Player/Auto Token", function()
+        local state = Core.Farm.GetState(); Core.Farm.SetTokenEnabled(not state.tokenEnabled)
+    end) end,
+}
 connect(UserInputService.InputBegan, function(input, processed)
-    if processed or not alive then return end
-    if input.KeyCode == Enum.KeyCode.F then
-        toggleModuleControl("Movement/Fly", function() Core.Ghost.ToggleFly() end)
-    elseif input.KeyCode == Enum.KeyCode.N then
-        toggleModuleControl("Movement/NoClip", function() Core.Ghost.ToggleNoClip() end)
-    elseif input.KeyCode == Enum.KeyCode.G then
-        toggleModuleControl("Movement/WalkSpeed", function()
-            local state = Core.Movement.GetState()
-            if state.speedEnabled then Core.Movement.ResetSpeed()
-            else Core.Movement.SetSpeed(50) end
-        end)
-    elseif input.KeyCode == Enum.KeyCode.P then
-        toggleModuleControl("Player/Auto Farm", function()
-            local state = Core.Farm.GetState()
-            Core.Farm.SetEnabled(not state.enabled)
-        end)
-    elseif input.KeyCode == Enum.KeyCode.T then
-        toggleModuleControl("Player/Auto Token", function()
-            local state = Core.Farm.GetState()
-            Core.Farm.SetTokenEnabled(not state.tokenEnabled)
-        end)
+    if processed or not alive or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    for action, keyCode in pairs(keybinds) do
+        if keyCode and input.KeyCode == keyCode then
+            local callback = keybindTargets[action]
+            if callback then callback() end
+            break
+        end
     end
 end)
 
@@ -1091,6 +1098,12 @@ local Config = {
         }},
     }},
     { name = "Misc", icon = "✦", modules = {
+        { name = "Widgets", settings = {
+            { type = "button", name = "Open Widget Editor" },
+        }},
+        { name = "Keybind Manager", settings = {
+            { type = "button", name = "Edit Keybinds" },
+        }},
         { name = "Home Manager", settings = {
             { type = "button", name = "Save Current Home" },
         }},
@@ -1157,6 +1170,9 @@ local function onModuleToggled(panelName, moduleName, enabled)
     end
 end
 
+local openWidgetEditor
+local openKeybindEditor
+
 local function onSettingChanged(panelName, moduleName, settingName, value)
     if value == true then
         if settingName == "Add Farm Corner" then
@@ -1175,6 +1191,10 @@ local function onSettingChanged(panelName, moduleName, settingName, value)
             Core.Movement.ResetJumpPower(); return
         elseif settingName == "Unload" then
             Core.Destroy(); return
+        elseif settingName == "Open Widget Editor" then
+            if openWidgetEditor then openWidgetEditor() end; return
+        elseif settingName == "Edit Keybinds" then
+            if openKeybindEditor then openKeybindEditor() end; return
         end
     end
     if panelName == "Combat" then
@@ -1894,9 +1914,352 @@ box:GetPropertyChangedSignal("Text"):Connect(function()
 	end
 end)
 
+
+-- ============ WIDGETS + WIDGET EDITOR ============
+local keybindPanel
+local Lighting = game:GetService("Lighting")
+local widgetBlur = Instance.new("BlurEffect")
+widgetBlur.Name = "MakkaWidgetEditorBlur"
+widgetBlur.Size = 0
+widgetBlur.Enabled = false
+widgetBlur.Parent = Lighting
+
+local widgetState = {
+    Performance = {enabled = true, position = UDim2.new(1, -190, 0, 70), size = UDim2.fromOffset(176, 76)},
+    Keybinds = {enabled = true, position = UDim2.new(1, -190, 0, 158), size = UDim2.fromOffset(176, 112)},
+    ["Active Modules"] = {enabled = true, position = UDim2.new(1, -190, 0, 282), size = UDim2.fromOffset(176, 120)},
+    ["Currently Playing"] = {enabled = true, position = UDim2.new(1, -190, 0, 412), size = UDim2.fromOffset(176, 76)},
+}
+local widgetFrames = {}
+local widgetTexts = {}
+local editorOpen = false
+local mainGuiVisible = true
+
+local function makeWidget(parent, name, pos, size, preview)
+    local frame = create("Frame", {
+        Name = "Widget_" .. name:gsub("%s+", ""),
+        Position = pos, Size = size,
+        BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.12,
+        BorderSizePixel = 0, ClipsDescendants = true, ZIndex = preview and 42 or 8,
+    }, parent)
+    corner(frame, 8)
+    create("UIStroke", {Color = Theme.Purple, Transparency = 0.45, Thickness = 1}, frame)
+    local head = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 25), BackgroundColor3 = Theme.Header,
+        BackgroundTransparency = 0.08, BorderSizePixel = 0, ZIndex = frame.ZIndex + 1,
+    }, frame)
+    local title = label(head, name, 11, Theme.Text, Theme.FontBold)
+    title.Position = UDim2.new(0, 9, 0, 0)
+    title.Size = UDim2.new(1, -18, 1, 0)
+    title.ZIndex = head.ZIndex + 1
+    local content = create("TextLabel", {
+        Position = UDim2.new(0, 9, 0, 30), Size = UDim2.new(1, -18, 1, -36),
+        BackgroundTransparency = 1, Text = "", TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+        TextColor3 = Theme.SubText, TextSize = 10, Font = Theme.Font,
+        ZIndex = frame.ZIndex + 1,
+    }, frame)
+    return frame, content, head
+end
+
+for name, state in pairs(widgetState) do
+    local frame, content = makeWidget(gui, name, state.position, state.size, false)
+    frame.Visible = state.enabled
+    widgetFrames[name], widgetTexts[name] = frame, content
+end
+
+local function updateWidgetText()
+    local fps = math.floor(1 / math.max(RunService.RenderStepped:Wait(), 1/240))
+    local ping = "—"
+    pcall(function()
+        local stats = game:GetService("Stats")
+        local item = stats.Network.ServerStatsItem["Data Ping"]
+        ping = tostring(math.floor(item:GetValue())) .. " ms"
+    end)
+    widgetTexts.Performance.Text = "FPS  " .. tostring(fps) .. "\nPING  " .. ping
+
+    local bindLines = {}
+    for action, keyCode in pairs(keybinds) do
+        table.insert(bindLines, (keyCode and keyCode.Name or "OFF") .. "  " .. action)
+    end
+    table.sort(bindLines)
+    widgetTexts.Keybinds.Text = table.concat(bindLines, "\n")
+
+    local active = {}
+    for key, control in pairs(moduleToggleControls) do
+        local ok, enabled = pcall(control.getEnabled)
+        if ok and enabled then
+            table.insert(active, key:match("([^/]+)$") or key)
+        end
+    end
+    table.sort(active)
+    widgetTexts["Active Modules"].Text = #active > 0 and table.concat(active, "\n") or "No active modules"
+
+    local playingSound
+    for _, sound in ipairs(game:GetService("SoundService"):GetDescendants()) do
+        if sound:IsA("Sound") and sound.IsPlaying then
+            playingSound = sound
+            break
+        end
+    end
+    if playingSound then
+        local trackName = playingSound.Name ~= "" and playingSound.Name or playingSound.SoundId
+        widgetTexts["Currently Playing"].Text = "♪ " .. trackName .. "\n" ..
+            string.format("%02d:%02d", math.floor(playingSound.TimePosition / 60), math.floor(playingSound.TimePosition % 60))
+    else
+        widgetTexts["Currently Playing"].Text = "No Roblox audio playing"
+    end
+end
+
+task.spawn(function()
+    while alive and gui.Parent do
+        updateWidgetText()
+        task.wait(0.75)
+    end
+end)
+
+
+local editor = create("Frame", {
+    Name = "WidgetEditor", Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.fromRGB(9, 8, 15), BackgroundTransparency = 0.18,
+    BorderSizePixel = 0, Visible = false,
+}, gui)
+local editorPanel = create("Frame", {
+    Position = UDim2.new(0, 22, 0, 70), Size = UDim2.fromOffset(220, 310),
+    BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.04,
+    BorderSizePixel = 0,
+}, editor)
+corner(editorPanel, 10)
+create("UIStroke", {Color = Theme.Purple, Transparency = 0.35}, editorPanel)
+local editorTitle = label(editorPanel, "WIDGET EDITOR", 13, Theme.Text, Theme.FontBold)
+editorTitle.Position = UDim2.new(0, 14, 0, 12)
+editorTitle.Size = UDim2.new(1, -28, 0, 22)
+editorTitle.ZIndex = 42
+local editorHint = label(editorPanel, "Wybierz widget, wlacz go lub zmien rozmiar i polozenie.", 9, Theme.SubText)
+editorHint.Position = UDim2.new(0, 14, 0, 38)
+editorHint.Size = UDim2.new(1, -28, 0, 34)
+editorHint.TextWrapped = true
+editorHint.ZIndex = 42
+
+local editorRows = create("Frame", {
+    Position = UDim2.new(0, 10, 0, 82), Size = UDim2.new(1, -20, 0, 174),
+    BackgroundTransparency = 1, ZIndex = 42,
+}, editorPanel)
+listLayout(editorRows, 7)
+
+local previewLayer = create("Frame", {
+    Name = "WidgetPreviewLayer", Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1, ZIndex = 42,
+}, editor)
+local previewFrames = {}
+local previewText = {}
+local selectedWidget = nil
+
+local function updateWidgetGeometry(name)
+    local state, frame = widgetState[name], widgetFrames[name]
+    if state and frame then
+        frame.Position, frame.Size = state.position, state.size
+        frame.Visible = state.enabled and not editorOpen
+    end
+    local preview = previewFrames[name]
+    if preview and state then
+        preview.Position, preview.Size = state.position, state.size
+    end
+end
+
+local function makeEditorPreview(name)
+    local state = widgetState[name]
+    local frame, content, head = makeWidget(previewLayer, name, state.position, state.size, true)
+    frame.BackgroundTransparency = 0.04
+    frame.Visible = state.enabled
+    previewFrames[name], previewText[name] = frame, content
+    local resize = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0),
+        Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Theme.Purple,
+        Text = "↘", TextColor3 = Color3.new(1,1,1), TextSize = 12,
+        Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 45,
+    }, frame)
+    corner(resize, 5)
+
+    local dragging, resizing, startInput, startPos, startSize = false, false, nil, nil, nil
+    head.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            selectedWidget = name
+            dragging, startInput, startPos = true, input.Position, frame.Position
+        end
+    end)
+    resize.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            selectedWidget = name
+            resizing, startInput, startSize = true, input.Position, frame.Size
+        end
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if not editorOpen or not startInput then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local delta = input.Position - startInput
+        if dragging then
+            state.position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            frame.Position = state.position
+            widgetFrames[name].Position = state.position
+        elseif resizing then
+            state.size = UDim2.fromOffset(math.clamp(startSize.X.Offset + delta.X, 130, 420), math.clamp(startSize.Y.Offset + delta.Y, 58, 300))
+            frame.Size, widgetFrames[name].Size = state.size, state.size
+        end
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, resizing, startInput = false, false, nil
+        end
+    end)
+end
+
+for name in pairs(widgetState) do makeEditorPreview(name) end
+
+for name, state in pairs(widgetState) do
+    local row = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Row,
+        BackgroundTransparency = 0.18, BorderSizePixel = 0, ZIndex = 42,
+    }, editorRows)
+    corner(row, 6)
+    local title = label(row, name, 10, Theme.Text, Theme.FontBold)
+    title.Position = UDim2.new(0, 9, 0, 0)
+    title.Size = UDim2.new(1, -62, 1, 0)
+    title.ZIndex = 43
+    local toggle = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0),
+        Size = UDim2.fromOffset(42, 22), BackgroundColor3 = state.enabled and Theme.Purple or Theme.Off,
+        Text = state.enabled and "ON" or "OFF", TextColor3 = Color3.new(1,1,1),
+        TextSize = 9, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
+    }, row)
+    corner(toggle, 5)
+    toggle.MouseButton1Click:Connect(function()
+        state.enabled = not state.enabled
+        toggle.Text = state.enabled and "ON" or "OFF"
+        toggle.BackgroundColor3 = state.enabled and Theme.Purple or Theme.Off
+        previewFrames[name].Visible = state.enabled
+    end)
+    row.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            selectedWidget = name
+            for otherName, preview in pairs(previewFrames) do
+                local stroke = preview:FindFirstChildOfClass("UIStroke")
+                if stroke then stroke.Transparency = otherName == name and 0.05 or 0.45 end
+            end
+        end
+    end)
+end
+
+local function closeWidgetEditor()
+    editorOpen = false
+    editor.Visible = false
+    widgetBlur.Enabled = false
+    tween(widgetBlur, {Size = 0}, 0.2)
+    for _, panel in pairs(panels) do panel.Visible = true end
+    search.Visible = true
+    gui.Enabled = mainGuiVisible
+    for name in pairs(widgetState) do
+        previewFrames[name].Visible = false
+        updateWidgetGeometry(name)
+    end
+end
+
+local backButton = create("TextButton", {
+    Position = UDim2.new(0, 12, 1, -48), Size = UDim2.new(0.5, -16, 0, 32),
+    BackgroundColor3 = Theme.Row, Text = "BACK", TextColor3 = Theme.Text,
+    TextSize = 10, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
+}, editorPanel)
+corner(backButton, 6)
+local saveButton = create("TextButton", {
+    Position = UDim2.new(0.5, 4, 1, -48), Size = UDim2.new(0.5, -16, 0, 32),
+    BackgroundColor3 = Theme.Purple, Text = "SAVE", TextColor3 = Color3.new(1,1,1),
+    TextSize = 10, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
+}, editorPanel)
+corner(saveButton, 6)
+backButton.MouseButton1Click:Connect(closeWidgetEditor)
+saveButton.MouseButton1Click:Connect(function()
+    for name in pairs(widgetState) do updateWidgetGeometry(name) end
+    showToast("Widgets", true)
+    closeWidgetEditor()
+end)
+
+openWidgetEditor = function()
+    if editorOpen then return end
+    editorOpen = true
+    mainGuiVisible = gui.Enabled
+    gui.Enabled = true
+    keybindPanel.Visible = false
+    for _, panel in pairs(panels) do panel.Visible = false end
+    search.Visible = false
+    editor.Visible = true
+    for name in pairs(widgetState) do
+        previewFrames[name].Visible = widgetState[name].enabled
+        previewText[name].Text = widgetTexts[name].Text
+        widgetFrames[name].Visible = false
+    end
+    widgetBlur.Enabled = true
+    tween(widgetBlur, {Size = 16}, 0.22)
+end
+
+
+-- ============ KEYBIND MANAGER ============
+keybindPanel = create("Frame", {
+    Name = "KeybindManager", AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(300, 330),
+    BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, Visible = false, ZIndex = 60,
+}, gui)
+corner(keybindPanel, 10)
+create("UIStroke", {Color = Theme.Purple, Transparency = 0.3}, keybindPanel)
+local kbTitle = label(keybindPanel, "KEYBIND MANAGER", 13, Theme.Text, Theme.FontBold)
+kbTitle.Position = UDim2.new(0, 14, 0, 10); kbTitle.Size = UDim2.new(1, -28, 0, 24); kbTitle.ZIndex = 61
+local kbHint = label(keybindPanel, "Kliknij CHANGE, a nastepnie nacisnij klawisz.", 9, Theme.SubText)
+kbHint.Position = UDim2.new(0, 14, 0, 36); kbHint.Size = UDim2.new(1, -28, 0, 22); kbHint.ZIndex = 61
+local kbRows = create("Frame", {Position = UDim2.new(0, 12, 0, 66), Size = UDim2.new(1, -24, 1, -116), BackgroundTransparency = 1, ZIndex = 61}, keybindPanel)
+listLayout(kbRows, 6)
+local waitingForBind = nil
+local keybindRowLabels = {}
+for action, current in pairs(keybinds) do
+    local row = create("Frame", {Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Row, BackgroundTransparency = 0.15, BorderSizePixel = 0, ZIndex = 61}, kbRows)
+    corner(row, 6)
+    local nameLabel = label(row, action, 10, Theme.Text, Theme.FontBold)
+    nameLabel.Position = UDim2.new(0, 9, 0, 0); nameLabel.Size = UDim2.new(1, -120, 1, 0); nameLabel.ZIndex = 62
+    local valueLabel = label(row, current.Name, 9, Theme.SubText)
+    valueLabel.Position = UDim2.new(1, -108, 0, 0); valueLabel.Size = UDim2.fromOffset(48, 34); valueLabel.TextXAlignment = Enum.TextXAlignment.Center; valueLabel.ZIndex = 62
+    keybindRowLabels[action] = valueLabel
+    local change = create("TextButton", {Position = UDim2.new(1, -56, 0, 6), Size = UDim2.fromOffset(48, 22), BackgroundColor3 = Theme.Purple, Text = "CHANGE", TextColor3 = Color3.new(1,1,1), TextSize = 8, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 62}, row)
+    corner(change, 5)
+    change.MouseButton1Click:Connect(function() waitingForBind = action; kbHint.Text = "Nacisnij nowy klawisz dla: " .. action end)
+end
+local kbClose = create("TextButton", {Position = UDim2.new(0, 12, 1, -40), Size = UDim2.new(1, -24, 0, 28), BackgroundColor3 = Theme.Row, Text = "CLOSE", TextColor3 = Theme.Text, TextSize = 9, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 62}, keybindPanel)
+corner(kbClose, 6)
+kbClose.MouseButton1Click:Connect(function() keybindPanel.Visible = false; waitingForBind = nil end)
+openKeybindEditor = function()
+    keybindPanel.Visible = true
+    keybindPanel.ZIndex = 60
+end
+connect(UserInputService.InputBegan, function(input, processed)
+    if not waitingForBind or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+    local chosen = input.KeyCode
+    if chosen == Enum.KeyCode.Unknown or chosen == Enum.KeyCode.Escape then
+        waitingForBind = nil; kbHint.Text = "Zmiana skrotu anulowana."; return
+    end
+    for action, existing in pairs(keybinds) do
+        if action ~= waitingForBind and existing == chosen then
+            kbHint.Text = "Ten klawisz jest juz przypisany do: " .. action
+            return
+        end
+    end
+    keybinds[waitingForBind] = chosen
+    keybindRowLabels[waitingForBind].Text = chosen.Name
+    waitingForBind = nil
+    kbHint.Text = "Skrot zapisany na czas tej sesji."
+end)
+
+
 -- ============ TOGGLE GUI (RightShift) ============
 local previousDestroy = Core.Destroy
 function Core.Destroy()
+    if widgetBlur then widgetBlur:Destroy() end
     if gui and gui.Parent then gui:Destroy() end
     if markerFolder and markerFolder.Parent then markerFolder:Destroy() end
     if previousDestroy then previousDestroy() end
@@ -1905,6 +2268,8 @@ end
 connect(UserInputService.InputBegan, function(input, processed)
 	if processed then return end
 	if input.KeyCode == Enum.KeyCode.RightShift then
+        if editorOpen then closeWidgetEditor() end
+        if keybindPanel.Visible then keybindPanel.Visible = false; waitingForBind = nil end
 		gui.Enabled = not gui.Enabled
 		if gui.Enabled then
 			for _, panel in pairs(panels) do
