@@ -551,18 +551,57 @@ do
     local function walkTo(pos, timeout)
         local _, hum, root = characterParts()
         if not hum or not root or not farmEnabled or selling or not hasWindowFocus() then return false end
+
+        -- Keep the destination at the character's current height so small terrain
+        -- differences do not make Humanoid:MoveTo fail to complete.
         local destination = Vector3.new(pos.X, root.Position.Y, pos.Z)
-        hum:MoveTo(destination)
-        local deadline = os.clock() + (timeout or 2.2)
+        local startDistance = (Vector2.new(root.Position.X, root.Position.Z)
+            - Vector2.new(destination.X, destination.Z)).Magnitude
+        if startDistance <= 2.5 then return true end
+
+        -- The old fixed 2.2 second limit was too short for larger fields / slower
+        -- WalkSpeed. Give each waypoint enough time and refresh MoveTo periodically.
+        local speed = math.max(tonumber(hum.WalkSpeed) or 16, 6)
+        local duration = timeout or math.clamp(startDistance / speed * 2.5 + 2.5, 4, 18)
+        local deadline = os.clock() + duration
+        local nextMoveRefresh = 0
+        local bestDistance = startDistance
+        local lastProgressAt = os.clock()
+
         while alive and farmEnabled and not selling and hasWindowFocus() and os.clock() < deadline do
-            local _, _, currentRoot = characterParts()
-            if not currentRoot then return false end
-            local dist = (Vector2.new(currentRoot.Position.X,currentRoot.Position.Z)
-                        - Vector2.new(destination.X,destination.Z)).Magnitude
-            if dist <= 2.5 then return true end
+            local _, currentHum, currentRoot = characterParts()
+            if not currentRoot or not currentHum then return false end
+            local dist = (Vector2.new(currentRoot.Position.X, currentRoot.Position.Z)
+                - Vector2.new(destination.X, destination.Z)).Magnitude
+            if dist <= 2.5 then
+                currentHum:Move(Vector3.zero, false)
+                return true
+            end
+
+            if os.clock() >= nextMoveRefresh then
+                currentHum:MoveTo(Vector3.new(destination.X, currentRoot.Position.Y, destination.Z))
+                nextMoveRefresh = os.clock() + 0.65
+            end
+
+            if dist < bestDistance - 0.35 then
+                bestDistance = dist
+                lastProgressAt = os.clock()
+            elseif os.clock() - lastProgressAt >= 2.5 then
+                -- Re-issue movement if another controller interrupted the humanoid.
+                currentHum:MoveTo(Vector3.new(destination.X, currentRoot.Position.Y, destination.Z))
+                lastProgressAt = os.clock()
+            end
             task.wait(0.08)
         end
-        return true
+
+        local _, finalHum, finalRoot = characterParts()
+        if finalHum then finalHum:Move(Vector3.zero, false) end
+        if finalRoot then
+            local finalDistance = (Vector2.new(finalRoot.Position.X, finalRoot.Position.Z)
+                - Vector2.new(destination.X, destination.Z)).Magnitude
+            return finalDistance <= 3.5
+        end
+        return false
     end
 
     local function findOwnHive(force)
@@ -794,7 +833,10 @@ do
                     local waypoints = buildWaypoints(pattern)
                     for _, point in ipairs(waypoints) do
                         if not alive or not farmEnabled or selling or not hasWindowFocus() then break end
-                        walkTo(point, 2.2)
+                        if not walkTo(point) then
+                            task.wait(0.25)
+                            walkTo(point)
+                        end
                         task.wait(0.12)
                     end
                     task.wait(0.15)
