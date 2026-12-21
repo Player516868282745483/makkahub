@@ -418,11 +418,14 @@ do
 
     UserInputService.WindowFocusReleased:Connect(function()
         windowFocused = false
-        setHoldMouse(false, true)
+        -- Do not release the farm's hold-input when Roblox loses focus.
+        -- Releasing it here made Auto Farm stop harvesting after minimizing
+        -- or switching to another window. The farm loop continues to refresh
+        -- the hold state while the client is still being simulated.
     end)
     UserInputService.WindowFocused:Connect(function()
         windowFocused = true
-        -- Main loop restarts movement and mouse hold after focus returns.
+        -- Main loop refreshes movement and hold state after focus returns.
     end)
 
     local function addCorner()
