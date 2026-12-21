@@ -854,12 +854,17 @@ do
         end
     end)
 
+    -- Independent input watchdog copied from the known-working v2 Auto Farm.
+    -- Refresh the held mouse input continuously instead of only once per route;
+    -- this helps prevent the harvest input from silently dropping while MoveTo waits.
     task.spawn(function()
         while alive do
-            if (not farmEnabled or #corners < 4 or selling) and holdingMouse then
+            if farmEnabled and not selling then
+                setHoldMouse(true, true)
+            elseif holdingMouse then
                 setHoldMouse(false, true)
             end
-            task.wait(0.25)
+            task.wait(0.20)
         end
     end)
 
@@ -1101,9 +1106,7 @@ local Config = {
         }},
     }},
     { name = "Misc", icon = "✦", modules = {
-        { name = "Widgets", settings = {
-            { type = "button", name = "Open Widget Editor" },
-        }},
+        { name = "Widgets", settings = {} },
         { name = "Keybind Manager", settings = {
             { type = "button", name = "Edit Keybinds" },
         }},
@@ -1194,7 +1197,7 @@ local function onSettingChanged(panelName, moduleName, settingName, value)
             Core.Movement.ResetJumpPower(); return
         elseif settingName == "Unload" then
             Core.Destroy(); return
-        elseif settingName == "Open Widget Editor" then
+        elseif settingName == "Widgets" or settingName == "Open Widget Editor" then
             if openWidgetEditor then openWidgetEditor() end; return
         elseif settingName == "Edit Keybinds" then
             if openKeybindEditor then openKeybindEditor() end; return
@@ -1334,6 +1337,16 @@ local gui = create("ScreenGui", {
 	ResetOnSpawn = false,
 	IgnoreGuiInset = true,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, playerGui)
+
+-- Widgets live in their own ScreenGui so RightShift can hide the main hub
+-- without hiding the widget windows or their controls.
+local widgetGui = create("ScreenGui", {
+    Name = "MakkaWidgetGui",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 20,
 }, playerGui)
 
 -- Powiadomienia z animowanym wysuwaniem i znikaniem.
@@ -1622,6 +1635,7 @@ local function buildModule(parent, panelName, mod, order)
 	name.Position = UDim2.new(0, 22, 0, 0)
 	name.Size = UDim2.new(1, -50, 1, 0)
 
+	local isWidgetsMenu = panelName == "Misc" and mod.name == "Widgets"
 	local hasSettings = #mod.settings > 0
 	local arrow
 	if hasSettings then
@@ -1728,8 +1742,16 @@ local function buildModule(parent, panelName, mod, order)
 		end
 	end
 
-	row.MouseButton1Click:Connect(function() setEnabled(not enabled) end)
-	row.MouseButton2Click:Connect(toggleExpand)
+	row.MouseButton1Click:Connect(function()
+        if isWidgetsMenu then
+            if openWidgetEditor then openWidgetEditor() end
+            return
+        end
+        setEnabled(not enabled)
+    end)
+	row.MouseButton2Click:Connect(function()
+        if not isWidgetsMenu then toggleExpand() end
+    end)
 	if arrow then arrow.MouseButton1Click:Connect(toggleExpand) end
 
 	row.MouseEnter:Connect(function()
@@ -1877,8 +1899,8 @@ end
 
 -- ============ SEARCH BAR ============
 local search = create("Frame", {
-	AnchorPoint = Vector2.new(0.5, 1),
-	Position = UDim2.new(0.5, 0, 1, -40),
+	AnchorPoint = Vector2.new(1, 1),
+	Position = UDim2.new(1, -18, 1, -18),
 	Size = UDim2.new(0, 160, 0, 26),
 	BackgroundColor3 = Theme.Panel,
 	BackgroundTransparency = 0.2,
@@ -1935,7 +1957,6 @@ local widgetState = {
 }
 local widgetFrames = {}
 local widgetTexts = {}
-local editorOpen = false
 local mainGuiVisible = true
 
 local function makeWidget(parent, name, pos, size, preview)
@@ -1953,7 +1974,7 @@ local function makeWidget(parent, name, pos, size, preview)
     }, frame)
     local title = label(head, name, 11, Theme.Text, Theme.FontBold)
     title.Position = UDim2.new(0, 9, 0, 0)
-    title.Size = UDim2.new(1, -18, 1, 0)
+    title.Size = UDim2.new(1, -38, 1, 0)
     title.ZIndex = head.ZIndex + 1
     local content = create("TextLabel", {
         Position = UDim2.new(0, 9, 0, 30), Size = UDim2.new(1, -18, 1, -36),
@@ -1966,7 +1987,7 @@ local function makeWidget(parent, name, pos, size, preview)
 end
 
 for name, state in pairs(widgetState) do
-    local frame, content = makeWidget(gui, name, state.position, state.size, false)
+    local frame, content = makeWidget(widgetGui, name, state.position, state.size, false)
     frame.Visible = state.enabled
     widgetFrames[name], widgetTexts[name] = frame, content
 end
@@ -2022,187 +2043,137 @@ task.spawn(function()
 end)
 
 
-local editor = create("Frame", {
-    Name = "WidgetEditor", Size = UDim2.fromScale(1, 1),
-    BackgroundColor3 = Color3.fromRGB(9, 8, 15), BackgroundTransparency = 0.18,
-    BorderSizePixel = 0, Visible = false,
-}, gui)
-local editorPanel = create("Frame", {
-    Position = UDim2.new(0, 22, 0, 70), Size = UDim2.fromOffset(220, 310),
-    BackgroundColor3 = Theme.Panel, BackgroundTransparency = 0.04,
-    BorderSizePixel = 0,
-}, editor)
-corner(editorPanel, 10)
-create("UIStroke", {Color = Theme.Purple, Transparency = 0.35}, editorPanel)
-local editorTitle = label(editorPanel, "WIDGET EDITOR", 13, Theme.Text, Theme.FontBold)
-editorTitle.Position = UDim2.new(0, 14, 0, 12)
-editorTitle.Size = UDim2.new(1, -28, 0, 22)
-editorTitle.ZIndex = 42
-local editorHint = label(editorPanel, "Wybierz widget, wlacz go lub zmien rozmiar i polozenie.", 9, Theme.SubText)
-editorHint.Position = UDim2.new(0, 14, 0, 38)
-editorHint.Size = UDim2.new(1, -28, 0, 34)
-editorHint.TextWrapped = true
-editorHint.ZIndex = 42
+-- Widget windows are edited directly; there is no separate editor/list GUI.
+local editingWidgets = false
+local widgetControls = {}
+local widgetDragState = {}
+local setWidgetEnabled
 
-local editorRows = create("Frame", {
-    Position = UDim2.new(0, 10, 0, 82), Size = UDim2.new(1, -20, 0, 174),
-    BackgroundTransparency = 1, ZIndex = 42,
-}, editorPanel)
-listLayout(editorRows, 7)
-
-local previewLayer = create("Frame", {
-    Name = "WidgetPreviewLayer", Size = UDim2.fromScale(1, 1),
-    BackgroundTransparency = 1, ZIndex = 42,
-}, editor)
-local previewFrames = {}
-local previewText = {}
-local selectedWidget = nil
-
-local function updateWidgetGeometry(name)
-    local state, frame = widgetState[name], widgetFrames[name]
-    if state and frame then
-        frame.Position, frame.Size = state.position, state.size
-        frame.Visible = state.enabled and not editorOpen
-    end
-    local preview = previewFrames[name]
-    if preview and state then
-        preview.Position, preview.Size = state.position, state.size
-    end
-end
-
-local function makeEditorPreview(name)
-    local state = widgetState[name]
-    local frame, content, head = makeWidget(previewLayer, name, state.position, state.size, true)
-    frame.BackgroundTransparency = 0.04
-    frame.Visible = state.enabled
-    previewFrames[name], previewText[name] = frame, content
-    local resize = create("TextButton", {
-        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0),
-        Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Theme.Purple,
-        Text = "↘", TextColor3 = Color3.new(1,1,1), TextSize = 12,
-        Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 45,
-    }, frame)
-    corner(resize, 5)
-
-    local dragging, resizing, startInput, startPos, startSize = false, false, nil, nil, nil
-    head.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            selectedWidget = name
-            dragging, startInput, startPos = true, input.Position, frame.Position
-        end
-    end)
-    resize.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            selectedWidget = name
-            resizing, startInput, startSize = true, input.Position, frame.Size
-        end
-    end)
-    connect(UserInputService.InputChanged, function(input)
-        if not editorOpen or not startInput then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        local delta = input.Position - startInput
-        if dragging then
-            state.position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-            frame.Position = state.position
-            widgetFrames[name].Position = state.position
-        elseif resizing then
-            state.size = UDim2.fromOffset(math.clamp(startSize.X.Offset + delta.X, 130, 420), math.clamp(startSize.Y.Offset + delta.Y, 58, 300))
-            frame.Size, widgetFrames[name].Size = state.size, state.size
-        end
-    end)
-    connect(UserInputService.InputEnded, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragging, resizing, startInput = false, false, nil
-        end
-    end)
-end
-
-for name in pairs(widgetState) do makeEditorPreview(name) end
-
-for name, state in pairs(widgetState) do
-    local row = create("Frame", {
-        Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Theme.Row,
-        BackgroundTransparency = 0.18, BorderSizePixel = 0, ZIndex = 42,
-    }, editorRows)
-    corner(row, 6)
-    local title = label(row, name, 10, Theme.Text, Theme.FontBold)
-    title.Position = UDim2.new(0, 9, 0, 0)
-    title.Size = UDim2.new(1, -62, 1, 0)
-    title.ZIndex = 43
-    local toggle = create("TextButton", {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -6, 0.5, 0),
-        Size = UDim2.fromOffset(42, 22), BackgroundColor3 = state.enabled and Theme.Purple or Theme.Off,
-        Text = state.enabled and "ON" or "OFF", TextColor3 = Color3.new(1,1,1),
-        TextSize = 9, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
-    }, row)
-    corner(toggle, 5)
-    toggle.MouseButton1Click:Connect(function()
-        state.enabled = not state.enabled
-        toggle.Text = state.enabled and "ON" or "OFF"
-        toggle.BackgroundColor3 = state.enabled and Theme.Purple or Theme.Off
-        previewFrames[name].Visible = state.enabled
-    end)
-    row.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then
-            selectedWidget = name
-            for otherName, preview in pairs(previewFrames) do
-                local stroke = preview:FindFirstChildOfClass("UIStroke")
-                if stroke then stroke.Transparency = otherName == name and 0.05 or 0.45 end
-            end
-        end
-    end)
-end
-
-local function closeWidgetEditor()
-    editorOpen = false
-    editor.Visible = false
+local function leaveWidgetMode()
+    editingWidgets = false
     widgetBlur.Enabled = false
     tween(widgetBlur, {Size = 0}, 0.2)
     for _, panel in pairs(panels) do panel.Visible = true end
     search.Visible = true
     gui.Enabled = mainGuiVisible
-    for name in pairs(widgetState) do
-        previewFrames[name].Visible = false
-        updateWidgetGeometry(name)
+    for name, state in pairs(widgetState) do
+        setWidgetEnabled(name, state.enabled)
+        local resize = widgetFrames[name]:FindFirstChild("WidgetResize")
+        if resize then resize.Visible = false end
     end
 end
 
-local backButton = create("TextButton", {
-    Position = UDim2.new(0, 12, 1, -48), Size = UDim2.new(0.5, -16, 0, 32),
-    BackgroundColor3 = Theme.Row, Text = "BACK", TextColor3 = Theme.Text,
-    TextSize = 10, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
-}, editorPanel)
-corner(backButton, 6)
-local saveButton = create("TextButton", {
-    Position = UDim2.new(0.5, 4, 1, -48), Size = UDim2.new(0.5, -16, 0, 32),
-    BackgroundColor3 = Theme.Purple, Text = "SAVE", TextColor3 = Color3.new(1,1,1),
-    TextSize = 10, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = 43,
-}, editorPanel)
-corner(saveButton, 6)
-backButton.MouseButton1Click:Connect(closeWidgetEditor)
-saveButton.MouseButton1Click:Connect(function()
-    for name in pairs(widgetState) do updateWidgetGeometry(name) end
-    showToast("Widgets", true)
-    closeWidgetEditor()
-end)
+setWidgetEnabled = function(name, enabled)
+    local state, frame = widgetState[name], widgetFrames[name]
+    if not state or not frame then return end
+    state.enabled = enabled
+    -- Minus collapses the widget to its title bar; plus expands it again.
+    frame.Visible = true
+    frame.Size = enabled and state.size or UDim2.new(state.size.X.Scale, state.size.X.Offset, 0, 25)
+    local content = widgetTexts[name]
+    if content then content.Visible = enabled end
+    local resize = frame:FindFirstChild("WidgetResize")
+    if resize then resize.Visible = enabled and editingWidgets end
+    local button = widgetControls[name]
+    if button then
+        button.Text = enabled and "−" or "+"
+        button.BackgroundColor3 = enabled and Theme.Off or Theme.Purple
+    end
+end
+
+for name, state in pairs(widgetState) do
+    local frame = widgetFrames[name]
+    local head = frame:FindFirstChildWhichIsA("Frame")
+    if head then
+        local toggle = create("TextButton", {
+            Name = "WidgetToggle", AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, -5, 0.5, 0), Size = UDim2.fromOffset(19, 18),
+            BackgroundColor3 = Theme.Off, Text = "−", TextColor3 = Color3.new(1,1,1),
+            TextSize = 15, Font = Theme.FontBold, AutoButtonColor = false, ZIndex = head.ZIndex + 3,
+        }, head)
+        corner(toggle, 5)
+        widgetControls[name] = toggle
+        toggle.MouseButton1Click:Connect(function()
+            setWidgetEnabled(name, not state.enabled)
+        end)
+
+        -- Drag widgets by their title bar while the widget layout mode is open.
+        local dragging, startInput, startPosition = false, nil, nil
+        head.InputBegan:Connect(function(input)
+            if not editingWidgets then return end
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging, startInput, startPosition = true, input.Position, frame.Position
+            end
+        end)
+        connect(UserInputService.InputChanged, function(input)
+            if not editingWidgets or not dragging or not startInput then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+            local delta = input.Position - startInput
+            state.position = UDim2.new(startPosition.X.Scale, startPosition.X.Offset + delta.X,
+                startPosition.Y.Scale, startPosition.Y.Offset + delta.Y)
+            frame.Position = state.position
+        end)
+        connect(UserInputService.InputEnded, function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging, startInput = false, nil
+            end
+        end)
+    end
+
+    local resize = create("TextButton", {
+        Name = "WidgetResize", AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, 0, 1, 0),
+        Size = UDim2.fromOffset(17, 17), BackgroundColor3 = Theme.Purple,
+        Text = "↘", TextColor3 = Color3.new(1,1,1), TextSize = 11,
+        Font = Theme.FontBold, AutoButtonColor = false, ZIndex = frame.ZIndex + 3,
+    }, frame)
+    corner(resize, 4)
+    resize.Visible = false
+    local resizing, resizeInput, startSize = false, nil, nil
+    resize.InputBegan:Connect(function(input)
+        if not editingWidgets then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            resizing, resizeInput, startSize = true, input.Position, frame.Size
+        end
+    end)
+    connect(UserInputService.InputChanged, function(input)
+        if not editingWidgets or not resizing or not resizeInput then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local delta = input.Position - resizeInput
+        state.size = UDim2.fromOffset(math.clamp(startSize.X.Offset + delta.X, 130, 420),
+            math.clamp(startSize.Y.Offset + delta.Y, 58, 300))
+        frame.Size = state.size
+    end)
+    connect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            resizing, resizeInput = false, nil
+        end
+    end)
+end
 
 openWidgetEditor = function()
-    if editorOpen then return end
-    editorOpen = true
+    if editingWidgets then return end
+    editingWidgets = true
     mainGuiVisible = gui.Enabled
     gui.Enabled = true
     keybindPanel.Visible = false
     for _, panel in pairs(panels) do panel.Visible = false end
     search.Visible = false
-    editor.Visible = true
-    for name in pairs(widgetState) do
-        previewFrames[name].Visible = widgetState[name].enabled
-        previewText[name].Text = widgetTexts[name].Text
-        widgetFrames[name].Visible = false
+    for name, state in pairs(widgetState) do
+        setWidgetEnabled(name, state.enabled)
+        local resize = widgetFrames[name]:FindFirstChild("WidgetResize")
+        if resize then resize.Visible = state.enabled end
     end
     widgetBlur.Enabled = true
     tween(widgetBlur, {Size = 16}, 0.22)
 end
+
+-- Escape returns to the main hub. Widget visibility, positions and sizes are kept.
+connect(UserInputService.InputBegan, function(input, processed)
+    if processed then return end
+    if editingWidgets and input.KeyCode == Enum.KeyCode.Escape then
+        leaveWidgetMode()
+    end
+end)
 
 
 -- ============ KEYBIND MANAGER ============
@@ -2263,6 +2234,7 @@ end)
 local previousDestroy = Core.Destroy
 function Core.Destroy()
     if widgetBlur then widgetBlur:Destroy() end
+    if widgetGui and widgetGui.Parent then widgetGui:Destroy() end
     if gui and gui.Parent then gui:Destroy() end
     if markerFolder and markerFolder.Parent then markerFolder:Destroy() end
     if previousDestroy then previousDestroy() end
@@ -2271,7 +2243,7 @@ end
 connect(UserInputService.InputBegan, function(input, processed)
 	if processed then return end
 	if input.KeyCode == Enum.KeyCode.RightShift then
-        if editorOpen then closeWidgetEditor() end
+        if editingWidgets then leaveWidgetMode() end
         if keybindPanel.Visible then keybindPanel.Visible = false; waitingForBind = nil end
 		gui.Enabled = not gui.Enabled
 		if gui.Enabled then
